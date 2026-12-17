@@ -9,16 +9,24 @@ commands below from mihomo unless specified otherwise.
 Run isolated experiments before committing to upstream-dependent adapters.
 Use disposable homes, synthetic subscriptions and dedicated ports. Record
 OS, mihomo version, fixture, command, observed exit status, files changed and
-redacted results for each supported platform. All rows are pending.
+redacted results for each supported platform. Results live in
+[phase-0 evidence](phase-0-evidence.md).
 
-| Experiment | Evidence required before relying on it |
-| --- | --- |
-| HTTP provider with a required User-Agent, redirects and known hosts/DNS fields | Inspect native cache after first load and refresh. Verify raw importable paths, owner, permissions and name resolution of relative paths. |
-| Cold start with empty cache | Compare one-shot upstream validation and isolated temporary startup. Verify fetch timing, cleanup after timeout, no TUN or DNS writes and no interference with another instance. |
-| Offline validation | Observe upstream validation with empty and warm homes and network denied. Record any attempted requests, downloads or writes. Keep offline commands on the pure path unless isolation is assured. |
-| Reload compatibility | Change provider, DNS, TUN, controller and port separately. Verify loaded provider and live behavior, including rejected requests and ambiguous timeouts. Record supported changes per version. |
-| Process ownership | Verify detached launch, exit detection, PID reuse, unrelated same-name processes, reload with changed runtime path and controller identity on both platforms. |
-| Scoped elevation | Check sudo cancellation, child PID, user-readable cache, private state ownership and log capture. Test explicit and automatic DNS restoration on macOS. |
+| Experiment | Evidence required before relying on it | Status |
+| --- | --- | --- |
+| HTTP provider with a required User-Agent, redirects and known hosts/DNS fields | Inspect native cache after first load and refresh. Verify raw importable paths, owner, permissions and name resolution of relative paths. | Verified on macOS and Linux, including gated provider URLs and cache preservation |
+| Cold start with empty cache | Compare one-shot upstream validation and isolated temporary startup. Verify fetch timing, cleanup after timeout, no TUN or DNS writes and no interference with another instance. | Verified: `-t` does not fetch; startup preparation requires an isolated instance |
+| Offline validation | Observe upstream validation with empty and warm homes and network denied. Record any attempted requests, downloads or writes. Keep offline commands on the pure path unless isolation is assured. | Verified pure on macOS (sandbox) and Linux (network namespace) |
+| Reload compatibility | Change provider, DNS, TUN, controller and port separately. Verify loaded provider and live behavior, including rejected requests and ambiguous timeouts. Record supported changes per version. | Verified per setting; controller change requires restart; provider URL changes need refresh; TUN requires privilege and live verification |
+| Process ownership | Verify detached launch, exit detection, PID reuse, unrelated same-name processes, reload with changed runtime path and controller identity on both platforms. | Verified; PID reuse forced in Linux namespace and identity fields captured on macOS |
+| Scoped elevation | Check sudo cancellation, child PID, user-readable cache, private state ownership and log capture. Test explicit and automatic DNS restoration on macOS. | Linux verified; macOS interactive sudo cancellation and live DNS restoration remain pending isolated/manual verification |
+
+Provider URLs may require a manual activation on the provider's official
+website before they serve useful data. Activation-gate failures (for example
+HTTP 401/403) must preserve any warm cache, surface a user-actionable
+preparation failure without retry loops, and allow retry after the user
+activates the subscription. See the observed behavior in
+[phase-0 evidence](phase-0-evidence.md#provider-activation-gates).
 
 If upstream strips required fields, stop the affected activation and document
 the limitation. Revisit the decision before introducing another downloader.

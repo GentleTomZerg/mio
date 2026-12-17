@@ -62,6 +62,13 @@ A valid document missing an optional key differs from a missing document.
 Use the [import rules](configuration.md#applying-a-rule) after preparation.
 A failed required preparation aborts the switch even when other fields are optional.
 
+Some provider URLs return an authorization or activation-gate failure until
+the user enables the subscription on the provider's official website. Preserve
+any warm cache on such failures, report a clear user-actionable preparation
+error without retry loops, and allow a later retry after activation. Controller
+readiness alone does not mean the provider is loaded; wait for provider
+readiness separately.
+
 Prefer a verified native one-shot operation. Otherwise run a temporary mihomo
 instance with an isolated home, unique endpoints, no TUN or system DNS writes,
 a bounded wait and guaranteed cleanup. Preserve native headers and download
