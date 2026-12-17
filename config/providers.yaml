@@ -1,0 +1,17 @@
+# Private native provider definitions and explicit mio import rules.
+# Keep this file outside version control and readable only by you.
+#
+# Example:
+# proxy-providers:
+#   work:
+#     type: http
+#     url: https://example.invalid/work
+#     path: ./proxy_providers/work.yaml
+#     interval: 3600
+#     x-mio:
+#       import:
+#         hosts:
+#           mode: merge
+#           required: true
+#         dns.nameserver: replace
+proxy-providers: {}
