@@ -71,9 +71,11 @@ type cli struct {
 	configDir string
 	verbose   bool
 
-	pathsOnce sync.Once
-	paths     config.Paths
-	pathsErr  error
+	pathsOnce  sync.Once
+	paths      config.Paths
+	pathsErr   error
+	homeDir    string
+	workingDir string
 }
 
 func (c *cli) resolvePaths() (config.Paths, error) {
@@ -88,6 +90,8 @@ func (c *cli) resolvePaths() (config.Paths, error) {
 			c.pathsErr = fmt.Errorf("resolve working directory: %w", err)
 			return
 		}
+		c.homeDir = home
+		c.workingDir = wd
 		c.paths, c.pathsErr = config.ResolvePaths(config.PathOptions{
 			ConfigDirFlag: c.configDir,
 			Getenv:        c.opts.Getenv,
@@ -149,6 +153,7 @@ func (c *cli) newRootCommand() *cobra.Command {
 	root.PersistentFlags().BoolVar(&c.verbose, "verbose", false, "enable verbose diagnostics on stderr")
 
 	root.AddCommand(c.newInitCommand())
+	root.AddCommand(c.newProviderCommand())
 	root.AddCommand(c.newVersionCommand())
 	return root
 }
