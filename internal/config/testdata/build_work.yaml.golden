@@ -1,0 +1,39 @@
+mixed-port: 7890
+proxy-providers:
+    work:
+        type: http
+        url: https://user:SECRET-PASSWORD@example.invalid/work?token=SECRET-TOKEN
+        path: ./proxy_providers/work.yaml
+        interval: 3600
+        header:
+            Authorization:
+                - "Bearer SECRET-HEADER"
+            User-Agent:
+                - "clash.meta"
+        filter: "(?i)work"
+        upstream-extra:
+            nested: true
+unknown-base:
+    nested: keep-me
+hosts:
+    local.example: 10.0.0.1
+    remote.example: 10.0.0.2
+dns:
+    enable: true
+    listen: "127.0.0.1:7874"
+    nameserver:
+        - 8.8.8.8
+    nameserver-policy:
+        "+.example.com": 1.1.1.1
+    fake-ip-filter:
+        - "+.local"
+        - "+.work"
+        - "+.lan"
+rule-anchor:
+    type: http
+    interval: 86400
+rule-providers:
+    private_ip:
+        url: https://example.invalid/private.mrs
+        type: http
+        interval: 86400

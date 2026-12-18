@@ -26,15 +26,34 @@ type Rule struct {
 
 // Change records the outcome of applying one rule.
 type Change struct {
-	Path    string
-	Outcome string
-	Reason  string
-	Mode    Mode
+	Path       string
+	Outcome    string
+	Reason     string
+	Mode       Mode
+	Required   bool
+	Additions  int
+	Duplicates int
+	Collisions int
+	Conflicts  []string
+	Failed     bool
+}
+
+// Summary aggregates change outcomes without exposing values.
+type Summary struct {
+	Additions  int
+	Duplicates int
+	Collisions int
+	Skips      int
+	Warnings   int
+	Conflicts  int
+	Failures   int
 }
 
 // Report collects changes from applying rules.
 type Report struct {
-	Changes []Change
+	Changes          []Change
+	Summary          Summary
+	RequiredFailures []string
 }
 
 // SyntaxError reports invalid import policy syntax at a YAML source position.
@@ -152,8 +171,8 @@ func ParsePolicy(node *yaml.Node) ([]Rule, error) {
 		if err != nil {
 			return nil, syntaxError(keyNode, "invalid import path %q: %v", raw, err)
 		}
-		if path[0] == "proxy-providers" || path[0] == "x-mio" {
-			return nil, syntaxError(keyNode, "import path %q targets reserved section %q", raw, path[0])
+		if reason, reserved := reservedPathReason(path); reserved {
+			return nil, syntaxError(keyNode, "import path %q targets reserved %s", raw, reason)
 		}
 
 		mode, required, err := parseMode(valueNode, raw)
@@ -253,6 +272,18 @@ func scalarMode(node *yaml.Node) (Mode, bool) {
 	default:
 		return "", false
 	}
+}
+
+func reservedPathReason(path []string) (string, bool) {
+	if len(path) > 0 && path[0] == "proxy-providers" {
+		return `section "proxy-providers"`, true
+	}
+	for _, segment := range path {
+		if segment == "x-mio" {
+			return `metadata "x-mio"`, true
+		}
+	}
+	return "", false
 }
 
 func resolveAlias(node *yaml.Node) *yaml.Node {

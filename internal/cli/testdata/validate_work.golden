@@ -1,0 +1,7 @@
+Checks:
+  inputs: ok (base.yaml, providers.yaml, mio.yaml)
+  selection: ok (work from explicit provider)
+  import policy: ok (6 rules)
+  cache snapshot: ok (0s at <CACHE_PATH>)
+  imports: ok (additions=2 duplicates=2 collisions=1 conflicts=1 skips=1 warnings=0)
+  assembled structure: ok (exactly one provider "work"; no private metadata)

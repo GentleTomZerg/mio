@@ -16,6 +16,7 @@ import (
 	"github.com/GentleTomZerg/mio/internal/config"
 	"github.com/GentleTomZerg/mio/internal/overlay"
 	"github.com/GentleTomZerg/mio/internal/state"
+	"github.com/GentleTomZerg/mio/internal/subscription"
 )
 
 const redactedValue = "<redacted>"
@@ -367,15 +368,10 @@ func writeProviderShow(out io.Writer, view providerShowView) error {
 }
 
 func inspectCache(provider config.Provider, upstreamHome string, now time.Time) cacheView {
-	rawPath, ok := provider.CachePath()
-	if !ok || rawPath == "" {
+	path, ok := subscription.CachePath(provider, upstreamHome)
+	if !ok {
 		return cacheView{}
 	}
-	path := rawPath
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(upstreamHome, path)
-	}
-	path = filepath.Clean(path)
 
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {

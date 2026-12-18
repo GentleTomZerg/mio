@@ -1,0 +1,94 @@
+{
+  "provider": "work",
+  "cache": {
+    "path": "<CACHE_PATH>",
+    "exists": true,
+    "age_seconds": 0
+  },
+  "rules": [
+    {
+      "path": "hosts",
+      "mode": "merge",
+      "required": false,
+      "outcome": "merged",
+      "reason": "source merged into local data",
+      "additions": 1,
+      "duplicates": 1,
+      "collisions": 1,
+      "conflicts": [],
+      "failed": false
+    },
+    {
+      "path": "dns.nameserver",
+      "mode": "replace",
+      "required": false,
+      "outcome": "replaced",
+      "reason": "local value replaced by source value",
+      "additions": 0,
+      "duplicates": 0,
+      "collisions": 0,
+      "conflicts": [],
+      "failed": false
+    },
+    {
+      "path": "dns.fake-ip-filter",
+      "mode": "merge",
+      "required": false,
+      "outcome": "merged",
+      "reason": "source merged into local data",
+      "additions": 1,
+      "duplicates": 1,
+      "collisions": 0,
+      "conflicts": [],
+      "failed": false
+    },
+    {
+      "path": "dns.nameserver-policy.+\\.example\\.com",
+      "mode": "replace",
+      "required": false,
+      "outcome": "replaced",
+      "reason": "local value replaced by source value",
+      "additions": 0,
+      "duplicates": 0,
+      "collisions": 0,
+      "conflicts": [],
+      "failed": false
+    },
+    {
+      "path": "dns.proxy-server-nameserver",
+      "mode": "merge",
+      "required": false,
+      "outcome": "conflict",
+      "reason": "incompatible nested kinds at dns.proxy-server-nameserver; local branches preserved",
+      "additions": 0,
+      "duplicates": 0,
+      "collisions": 0,
+      "conflicts": [
+        "dns.proxy-server-nameserver"
+      ],
+      "failed": false
+    },
+    {
+      "path": "sniffer",
+      "mode": "merge",
+      "required": false,
+      "outcome": "skipped",
+      "reason": "source value is missing",
+      "additions": 0,
+      "duplicates": 0,
+      "collisions": 0,
+      "conflicts": [],
+      "failed": false
+    }
+  ],
+  "summary": {
+    "additions": 2,
+    "duplicates": 2,
+    "collisions": 1,
+    "skips": 1,
+    "warnings": 0,
+    "conflicts": 1,
+    "failures": 0
+  },
+  "required_failures": []
+}

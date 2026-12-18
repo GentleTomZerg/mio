@@ -1,0 +1,11 @@
+Provider: work
+Cache: 0s (<CACHE_PATH>)
+Rules:
+  hosts [merge, required=false] merged (additions=1 duplicates=1 collisions=1): source merged into local data
+  dns.nameserver [replace, required=false] replaced (additions=0 duplicates=0 collisions=0): local value replaced by source value
+  dns.fake-ip-filter [merge, required=false] merged (additions=1 duplicates=1 collisions=0): source merged into local data
+  dns.nameserver-policy.+\.example\.com [replace, required=false] replaced (additions=0 duplicates=0 collisions=0): local value replaced by source value
+  dns.proxy-server-nameserver [merge, required=false] conflict (additions=0 duplicates=0 collisions=0): incompatible nested kinds at dns.proxy-server-nameserver; local branches preserved conflicts=dns.proxy-server-nameserver
+  sniffer [merge, required=false] skipped (additions=0 duplicates=0 collisions=0): source value is missing
+Summary: additions=2 duplicates=2 collisions=1 skips=1 warnings=0 conflicts=1 failures=0
+Required failures: none

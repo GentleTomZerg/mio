@@ -98,6 +98,7 @@ func TestParsePolicyRejectsInvalidPaths(t *testing.T) {
 		{name: "empty path", document: `'': merge`, want: "empty segment"},
 		{name: "reserved proxy-providers", document: `proxy-providers: merge`, want: "reserved"},
 		{name: "reserved x-mio", document: `x-mio.import: merge`, want: "reserved"},
+		{name: "reserved nested x-mio", document: `dns.x-mio: merge`, want: "reserved"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

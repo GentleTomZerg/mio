@@ -154,6 +154,7 @@ func (c *cli) newRootCommand() *cobra.Command {
 
 	root.AddCommand(c.newInitCommand())
 	root.AddCommand(c.newProviderCommand())
+	root.AddCommand(c.newConfigCommand())
 	root.AddCommand(c.newVersionCommand())
 	return root
 }
