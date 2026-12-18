@@ -19,7 +19,20 @@ redacted results for each supported platform. Results live in
 | Offline validation | Observe upstream validation with empty and warm homes and network denied. Record any attempted requests, downloads or writes. Keep offline commands on the pure path unless isolation is assured. | Verified pure on macOS (sandbox) and Linux (network namespace) |
 | Reload compatibility | Change provider, DNS, TUN, controller and port separately. Verify loaded provider and live behavior, including rejected requests and ambiguous timeouts. Record supported changes per version. | Verified per setting; controller change requires restart; provider URL changes need refresh; TUN requires privilege and live verification |
 | Process ownership | Verify detached launch, exit detection, PID reuse, unrelated same-name processes, reload with changed runtime path and controller identity on both platforms. | Verified; PID reuse forced in Linux namespace and identity fields captured on macOS |
-| Scoped elevation | Check sudo cancellation, child PID, user-readable cache, private state ownership and log capture. Test explicit and automatic DNS restoration on macOS. | Linux verified; macOS interactive sudo cancellation and live DNS restoration remain pending isolated/manual verification |
+| Scoped elevation | Check sudo cancellation, child PID, user-readable cache, private state ownership and log capture. Test explicit and automatic DNS restoration on macOS. | Linux verified; macOS sudo cancellation, root deployment identity, cache/state/log ownership, and explicit/automatic DNS restoration via networksetup verified on an inactive service (active resolver untouched) |
+
+macOS 27.0.1 allowed `networksetup -setdnsservers` for an admin-group user
+without `sudo`; still handle authorization failure explicitly rather than
+assuming elevation is always required or always absent. Networksetup has no
+compare-and-swap, so DNS restoration must compare the current service value
+with the recorded applied value and preserve external changes with a warning.
+Active-service resolver behavior remains a smoke test for an isolated runtime
+host.
+
+Controller port or secret changes include a 204 reload response but are not
+applied live and require a restart; provider URL changes with an existing
+cache need a refresh; TUN requires privilege and live verification. A 204
+response alone is never proof of application.
 
 Provider URLs may require a manual activation on the provider's official
 website before they serve useful data. Activation-gate failures (for example

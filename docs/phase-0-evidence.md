@@ -179,18 +179,59 @@ application. A rejected reload never requires a blind restart.
 - `/etc/resolv.conf` was unchanged across TUN start/stop; Linux v1 performs no
   system DNS writes.
 
-**macOS:**
+**macOS (27.0.1, additional checks recorded 2026-12-18):**
 
 - `sudo -n true` exited 1 with `a password is required`; non-interactive
   elevation is unavailable in the agent environment.
-- The active user deployment runs as root via `sudo -b`; its cache and
-  provider directory are root-owned 0644/0755 and readable by the user.
-  Isolated non-root mihomo created user-owned cache files 0644/0755.
+- Interactive sudo cancellation: a PTY launched
+  `sudo -k -- /usr/bin/touch <disposable-marker>` and sent Ctrl-C, Ctrl-D, or
+  closed the PTY at the `Password:` prompt. All three exited 1, printed
+  `sudo: a password is required` or `sudo: no password was provided`, left
+  the marker absent, and made no file or process changes. No interactive
+  authentication success was recorded on this shared host.
+- The active user deployment runs as root via `sudo -b`. Its observed identity
+  chain was `40858` (`sudo -b`, PPID 1) -> `40859` (`sudo -b`) -> `40860`
+  (`mihomo`), all UID 0 with the same launch time and `-d`/`-f` arguments.
+  Its `cache.db` was root-owned 0644, `proxy_providers/` root-owned 0755 and
+  provider files root-owned 0644, all readable by the invoking user; the
+  user-owned `runtime.yaml` remained user-owned. Isolated non-root mihomo
+  created user-owned cache files 0644/0755. `mio init` created a 0700 config
+  directory and 0600 config files.
+- Log capture: a disposable 0700 directory and user-owned 0600 log file were
+  opened by the invoking user; redirecting stdout/stderr from the root-setuid
+  `/usr/sbin/traceroute -m 1 -q 1 -w 1 127.0.0.1` into that file exited 0 and
+  captured output while the file stayed user-owned 0600. A fresh elevated
+  mihomo child was not launched because interactive sudo authentication was
+  unavailable; the active root mihomo deployment confirms the root cache and
+  user-state ownership separation, while inherited-fd capture was verified
+  with the root-setuid executable.
 - Read-only service discovery works unprivileged
-  (`networksetup -listallnetworkservices`, `-getdnsservers`); Wi-Fi currently
-  has an explicit managed resolver and other services are automatic.
-- **Pending manual/isolated verification:** interactive sudo cancellation,
-  explicit and automatic macOS DNS apply/restore, and external-change
-  preservation. These were not run on the shared host because they require
-  the admin password and would disrupt the active managed DNS; they must run
-  on an isolated machine or after an explicit manual stop.
+  (`networksetup -listallnetworkservices`, `-getdnsservers`); Wi-Fi has an
+  explicit managed resolver (198.18.0.2) and other services are automatic.
+- DNS restoration used the inactive `Thunderbolt Bridge` service, leaving the
+  active Wi-Fi resolver and its managed mihomo process untouched. On macOS
+  27.0.1, `networksetup -setdnsservers` succeeded without `sudo` as the
+  logged-in admin-group user (UID 501); both get/set commands exited 0 for a
+  valid service and exited 4 with `not a recognized network service` for an
+  unknown service.
+  - Automatic restoration: original service had no explicit servers;
+    `-setdnsservers <service> 198.18.0.53` followed by readback returned
+    198.18.0.53; `-setdnsservers <service> Empty` exited 0 and readback
+    returned `There aren't any DNS Servers set on Thunderbolt Bridge.`
+  - Explicit restoration: setting `203.0.113.10 203.0.113.20` read back in
+    order; applying `198.18.0.53` replaced it; restoring
+    `203.0.113.10 203.0.113.20` returned the ordered list again.
+  - External-change behavior: after applying `198.18.0.53`, an external
+    `-setdnsservers` to `192.0.2.53` immediately replaced it on readback, and
+    restoring the original required an explicit `Empty` command. Networksetup
+    has no compare-and-swap: restoration must read the current value and
+    compare it with the recorded applied value before overwriting, preserving
+    newer external changes with a warning.
+  - Changed files: `/Library/Preferences/SystemConfiguration/preferences.plist`
+    was updated by the set commands and its `Thunderbolt Bridge` DNS entry was
+    restored to an empty dictionary; Wi-Fi `-getdnsservers` remained
+    198.18.0.2, `scutil --dns` resolver #1 remained 198.18.0.2, and the active
+    mihomo PID remained unchanged.
+  - Limitation: active-service DNS redirection and DHCP/automatic resolver
+    behavior were not modified on the shared host; live resolver behavior
+    remains an isolated-machine smoke test in the runtime phase.
