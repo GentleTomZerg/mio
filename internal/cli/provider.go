@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/GentleTomZerg/mio/internal/app"
 	"github.com/GentleTomZerg/mio/internal/config"
 	"github.com/GentleTomZerg/mio/internal/overlay"
 	"github.com/GentleTomZerg/mio/internal/state"
@@ -75,8 +76,9 @@ type providerListView struct {
 }
 
 type providerCurrentView struct {
-	SelectedProvider string `json:"selected_provider"`
-	Source           string `json:"source"`
+	SelectedProvider string  `json:"selected_provider"`
+	Source           string  `json:"source"`
+	DeployedProvider *string `json:"deployed_provider"`
 }
 
 type providerShowView struct {
@@ -252,10 +254,28 @@ func (c *cli) providerCurrent(out io.Writer, asJSON bool) error {
 		SelectedProvider: resolution.Name,
 		Source:           string(resolution.Source),
 	}
+	a := app.New(paths, catalog, prefs)
+	runningProvider, running, err := a.RunningProvider(record)
+	if err != nil {
+		return err
+	}
+	if running {
+		deployed := runningProvider
+		view.DeployedProvider = &deployed
+	}
 	if asJSON {
 		return writeJSON(out, view)
 	}
-	_, err = fmt.Fprintf(out, "%s (%s)\n", view.SelectedProvider, humanSelectionSource(resolution.Source))
+	if _, err := fmt.Fprintf(out, "%s (%s)\n", view.SelectedProvider, humanSelectionSource(resolution.Source)); err != nil {
+		return err
+	}
+	if view.DeployedProvider != nil {
+		if *view.DeployedProvider != view.SelectedProvider {
+			_, err = fmt.Fprintf(out, "Running provider: %s (deployed, different from selection)\n", *view.DeployedProvider)
+		} else {
+			_, err = fmt.Fprintf(out, "Running provider: %s (deployed)\n", *view.DeployedProvider)
+		}
+	}
 	return err
 }
 

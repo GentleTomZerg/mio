@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -197,6 +199,19 @@ func (p Provider) CachePath() (string, bool) {
 		return "", false
 	}
 	return node.Value, true
+}
+
+// Interval returns the native provider refresh interval when configured.
+func (p Provider) Interval() (time.Duration, bool) {
+	node := resolveAliasNode(lookupField(p.Definition, "interval"))
+	if node == nil || node.Kind != yaml.ScalarNode {
+		return 0, false
+	}
+	seconds, err := strconv.Atoi(node.Value)
+	if err != nil || seconds <= 0 {
+		return 0, false
+	}
+	return time.Duration(seconds) * time.Second, true
 }
 
 // HeaderKeys returns configured header names in sorted order without values.
