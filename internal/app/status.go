@@ -120,7 +120,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 			)
 			recoveryReasons = append(recoveryReasons, "deployment runtime is unavailable")
 		} else {
-			liveChecks, liveRunning, _, err := a.liveDeploymentChecks(ctx, record, *liveInst, statusTimeout(a.Preferences), nil, false)
+			liveChecks, liveRunning, err := a.liveDeploymentChecks(ctx, record, *liveInst, statusTimeout(a.Preferences))
 			if err != nil {
 				checks = append(checks, processCheck,
 					health.CheckResult{Name: "runtime", Status: health.StatusFail, Detail: "deployment runtime is unavailable"},

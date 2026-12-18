@@ -65,10 +65,15 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 			if opts.Provider != "" && opts.Provider != runningProvider {
 				return StartResult{}, fmt.Errorf("provider conflict: %s is running; use 'mio restart --provider %s' or 'mio provider switch %s'", displayProvider(runningProvider), opts.Provider, opts.Provider)
 			}
-			checks, running, _, err := a.liveDeploymentChecks(ctx, record, inst, statusTimeout(a.Preferences), nil, false)
+			healthChecks, running, err := a.liveDeploymentChecks(ctx, record, inst, statusTimeout(a.Preferences))
 			if err != nil {
 				return StartResult{}, err
 			}
+			checks := append([]health.CheckResult{}, healthChecks...)
+			checks = append(checks,
+				a.cacheCheckForProvider(runningProvider, a.now()),
+				buildDNSCheck(a.Preferences),
+			)
 			if !running || hasFailure(checks) {
 				return StartResult{}, fmt.Errorf("running deployment is unhealthy: %s", describeFailures(checks))
 			}
@@ -294,17 +299,17 @@ func combineErrors(primary, secondary error) error {
 	return fmt.Errorf("%w; cleanup failed: %v", primary, secondary)
 }
 
-func (a *App) liveDeploymentChecks(ctx context.Context, record state.Record, inst mihomo.Instance, timeout time.Duration, recoveryReasons []string, includeRecovery bool) ([]health.CheckResult, bool, []string, error) {
+func (a *App) liveDeploymentChecks(ctx context.Context, record state.Record, inst mihomo.Instance, timeout time.Duration) ([]health.CheckResult, bool, error) {
 	if record.Deployment == nil || record.Deployment.Generation == "" {
-		return nil, false, recoveryReasons, fmt.Errorf("running deployment has no committed generation")
+		return nil, false, fmt.Errorf("running deployment has no committed generation")
 	}
 	runtimeData, err := state.ReadRuntime(a.Paths.StateDir, record.Deployment.Generation)
 	if err != nil {
-		return nil, false, recoveryReasons, fmt.Errorf("read deployed runtime: %w", err)
+		return nil, false, fmt.Errorf("read deployed runtime: %w", err)
 	}
 	endpoints, err := config.DeriveEndpoints(runtimeData)
 	if err != nil {
-		return nil, false, recoveryReasons, fmt.Errorf("derive deployed endpoints: %w", err)
+		return nil, false, fmt.Errorf("derive deployed endpoints: %w", err)
 	}
 	deadline := a.healthDeadline(ctx, timeout)
 	target := health.Target{
@@ -327,14 +332,7 @@ func (a *App) liveDeploymentChecks(ctx context.Context, record state.Record, ins
 	if len(checks) > 0 && checks[0].Name == "process" && checks[0].Status == health.StatusFail {
 		running = false
 	}
-	checks = append(checks,
-		a.cacheCheckForProvider(record.Deployment.Provider, a.now()),
-		buildDNSCheck(a.Preferences),
-	)
-	if includeRecovery {
-		checks = append(checks, buildRecoveryCheck(recoveryReasons))
-	}
-	return checks, running, recoveryReasons, nil
+	return checks, running, nil
 }
 
 // RunningProvider reports the verified live deployed provider when different

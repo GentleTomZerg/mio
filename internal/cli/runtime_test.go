@@ -354,8 +354,15 @@ func TestRuntimeStartStatusStopEndToEnd(t *testing.T) {
 		t.Errorf("status recovery = %v %#v", status.RecoveryNeeded, status.Recovery)
 	}
 	checkStatuses := map[string]string{}
+	checkCounts := map[string]int{}
 	for _, check := range status.Checks {
 		checkStatuses[check.Name] = check.Status
+		checkCounts[check.Name]++
+	}
+	for _, name := range []string{"cache", "dns", "recovery"} {
+		if checkCounts[name] != 1 {
+			t.Errorf("status check %s count = %d, want 1; checks=%#v", name, checkCounts[name], status.Checks)
+		}
 	}
 	for _, name := range []string{"process", "controller", "provider", "proxy", "dashboard"} {
 		if checkStatuses[name] != "pass" {
