@@ -230,6 +230,11 @@ func TestLoadPreferencesRejectsInvalidSettingsWithLocations(t *testing.T) {
 			want:     []string{"mio.yaml:2:", "manage", "boolean"},
 		},
 		{
+			name:     "invalid dns server",
+			document: "dns:\n  server: not-an-address\n",
+			want:     []string{"mio.yaml:2:", "server", "IP address"},
+		},
+		{
 			name:     "duplicate key",
 			document: "health:\n  probe-timeout: 1s\n  probe-timeout: 2s\n",
 			want:     []string{"mio.yaml:3:", "duplicate", "probe-timeout"},

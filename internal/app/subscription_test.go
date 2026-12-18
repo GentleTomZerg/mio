@@ -81,6 +81,7 @@ type appFixture struct {
 	prefs     config.Preferences
 	process   *stubProcess
 	subs      *stubSubscriptions
+	dns       *fakeDNS
 	now       time.Time
 	upstream  string
 	cachePath string
@@ -123,6 +124,9 @@ func (f *appFixture) app() *App {
 	a := New(f.paths, f.catalog, f.prefs)
 	a.Process = f.process
 	a.Subscriptions = f.subs
+	if f.dns != nil {
+		a.DNS = f.dns
+	}
 	a.Now = func() time.Time { return f.now }
 	a.HealthCheck = func(context.Context, health.Target) health.Result {
 		return health.Result{Checks: []health.CheckResult{

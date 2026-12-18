@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/GentleTomZerg/mio/internal/config"
@@ -72,7 +73,7 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 			checks := append([]health.CheckResult{}, healthChecks...)
 			checks = append(checks,
 				a.cacheCheckForProvider(runningProvider, a.now()),
-				buildDNSCheck(a.Preferences),
+				a.dnsCheck(ctx, true),
 			)
 			if !running || hasFailure(checks) {
 				return StartResult{}, fmt.Errorf("running deployment is unhealthy: %s", describeFailures(checks))
@@ -173,20 +174,32 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 		_ = state.ClearPending(a.Paths.StateDir)
 	}
 
-	if err := a.Process.Validate(ctx, runtimePath); err != nil {
+	reconcileDNS := func() ([]string, error) {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return a.reconcileRecordedDNS(cleanupCtx)
+	}
+	fail := func(primary, stopErr error) error {
 		clearPending()
-		return StartResult{}, fmt.Errorf("prepare provider %s: %w", resolution.Name, err)
+		warnings, dnsErr := reconcileDNS()
+		primary = appendDNSWarnings(combineErrors(primary, stopErr), warnings)
+		if dnsErr != nil {
+			return fmt.Errorf("%w; DNS reconciliation failed: %v", primary, dnsErr)
+		}
+		return primary
+	}
+
+	if err := a.Process.Validate(ctx, runtimePath); err != nil {
+		return StartResult{}, fail(fmt.Errorf("prepare provider %s: %w", resolution.Name, err), nil)
 	}
 	pendingRecord.Phase = "launching"
 	if err := state.SavePending(a.Paths.StateDir, pendingRecord); err != nil {
-		clearPending()
-		return StartResult{}, err
+		return StartResult{}, fail(err, nil)
 	}
 
 	inst, err := a.Process.Launch(ctx, runtimePath)
 	if err != nil {
-		clearPending()
-		return StartResult{}, fmt.Errorf("launch provider %s: %w", resolution.Name, err)
+		return StartResult{}, fail(fmt.Errorf("launch provider %s: %w", resolution.Name, err), nil)
 	}
 	childStopped := false
 	stopChild := func() error {
@@ -206,9 +219,7 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 	pendingRecord.Phase = "activating"
 	pendingRecord.Instance = instanceToState(inst)
 	if err := state.SavePending(a.Paths.StateDir, pendingRecord); err != nil {
-		stopErr := stopChild()
-		clearPending()
-		return StartResult{}, combineErrors(err, stopErr)
+		return StartResult{}, fail(err, stopChild())
 	}
 
 	startupTimeout := a.Preferences.Health.StartupTimeout
@@ -231,22 +242,54 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 	checks := append([]health.CheckResult{}, result.Checks...)
 	checks = append(checks,
 		buildCacheCheck(resolution.Name, provider, true, snapshot, nil, a.now()),
-		buildDNSCheck(a.Preferences),
 	)
 	warnings := warningsFromChecks(checks)
 	warnings = append(warnings, preparationWarnings...)
 
+	_, preCheckErr := a.Process.Check(inst)
+	dnsOwnershipChanged := false
+	dnsApplyErr := error(nil)
+	if result.Healthy() && preCheckErr == nil {
+		dnsWarnings, ownershipChanged, err := a.applyManagedDNS(ctx)
+		dnsOwnershipChanged = ownershipChanged
+		dnsApplyErr = err
+		warnings = append(warnings, dnsWarnings...)
+		if err != nil {
+			checks = append(checks, health.CheckResult{Name: "dns", Status: health.StatusFail, Detail: err.Error()})
+		} else {
+			checks = append(checks, a.dnsCheck(ctx, true))
+		}
+	} else {
+		checks = append(checks, health.CheckResult{Name: "dns", Status: health.StatusInfo, Detail: "not checked (startup checks unavailable)"})
+	}
+
+	rollbackDNS := func() ([]string, error) {
+		if !dnsOwnershipChanged && dnsApplyErr != nil {
+			return nil, nil
+		}
+		return reconcileDNS()
+	}
+
 	_, finalCheckErr := a.Process.Check(inst)
-	if !result.Healthy() || finalCheckErr != nil {
+	if !result.Healthy() || finalCheckErr != nil || hasFailure(checks) || dnsApplyErr != nil {
 		stopErr := stopChild()
+		dnsWarnings, restoreErr := rollbackDNS()
 		clearPending()
 		var readinessErr error
-		if finalCheckErr != nil && !hasFailure(checks) {
+		if dnsApplyErr != nil {
+			readinessErr = fmt.Errorf("startup readiness failed for provider %s: %v", resolution.Name, dnsApplyErr)
+		} else if finalCheckErr != nil && !hasFailure(checks) {
 			readinessErr = fmt.Errorf("startup readiness failed for provider %s: process: %v", resolution.Name, finalCheckErr)
 		} else if finalCheckErr != nil {
 			readinessErr = fmt.Errorf("startup readiness failed for provider %s: %s; process: %v", resolution.Name, describeFailures(checks), finalCheckErr)
 		} else {
 			readinessErr = fmt.Errorf("startup readiness failed for provider %s: %s", resolution.Name, describeFailures(checks))
+		}
+		if restoreErr != nil {
+			return StartResult{}, fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", readinessErr, restoreErr)
+		}
+		if len(dnsWarnings) > 0 {
+			readinessErr = fmt.Errorf("%w; %s", readinessErr, strings.Join(dnsWarnings, "; "))
 		}
 		if stopErr != nil {
 			return StartResult{}, fmt.Errorf("%w; cleanup failed: %v", readinessErr, stopErr)
@@ -263,8 +306,13 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 	newRecord.Instance = instanceToState(inst)
 	if err := state.Save(a.Paths.StateDir, newRecord); err != nil {
 		stopErr := stopChild()
+		warnings, restoreErr := rollbackDNS()
 		clearPending()
-		return StartResult{}, combineErrors(fmt.Errorf("commit deployment state: %w", err), stopErr)
+		primary := appendDNSWarnings(fmt.Errorf("commit deployment state: %w", err), warnings)
+		if restoreErr != nil {
+			return StartResult{}, fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
+		}
+		return StartResult{}, combineErrors(primary, stopErr)
 	}
 	committed = true
 	if err := state.ClearPending(a.Paths.StateDir); err != nil {
@@ -304,6 +352,13 @@ func displayProvider(name string) string {
 		return "an unknown provider"
 	}
 	return name
+}
+
+func appendDNSWarnings(err error, warnings []string) error {
+	if len(warnings) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w; %s", err, strings.Join(warnings, "; "))
 }
 
 func combineErrors(primary, secondary error) error {

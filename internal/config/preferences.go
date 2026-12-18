@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -237,6 +238,9 @@ func parseDNSPreferences(prefs *Preferences, node *yaml.Node, file string) error
 			}
 			if value == "" {
 				return errorAt(file, entry.value, "dns.server must not be empty")
+			}
+			if net.ParseIP(value) == nil {
+				return errorAt(file, entry.value, "dns.server must be an IP address")
 			}
 			prefs.DNS.Server = value
 		default:

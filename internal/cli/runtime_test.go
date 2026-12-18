@@ -205,6 +205,8 @@ health:
   probe-timeout: 500ms
   probes:
     - http://probe.invalid/generate_204
+dns:
+  manage: false
 `, binary, upstreamHome, startupTimeout)
 	if err := os.WriteFile(filepath.Join(configDir, "mio.yaml"), []byte(mioYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -605,21 +607,13 @@ func assertRuntimeUncommitted(t *testing.T, f *runtimeFixture) {
 	}
 }
 
-func TestRuntimeWarningsSucceedAndDNSSliceLimitation(t *testing.T) {
+func TestRuntimeWarningsSucceedWithManagedDNSDisabled(t *testing.T) {
 	f := newRuntimeFixture(t, "", http.StatusNotFound, "2s")
-	// Make the cache stale and enable managed DNS to surface explicit warnings.
+	// Make the cache stale to surface a warning while DNS management is
+	// explicitly disabled in the fixture.
 	cachePath := filepath.Join(f.home, ".config", "mihomo", "proxy_providers", "work.yaml")
 	old := time.Now().Add(-2 * time.Hour)
 	if err := os.Chtimes(cachePath, old, old); err != nil {
-		t.Fatal(err)
-	}
-	mioPath := filepath.Join(f.configDir, "mio.yaml")
-	mioData, err := os.ReadFile(mioPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mioData = append(mioData, []byte("dns:\n  manage: true\n")...)
-	if err := os.WriteFile(mioPath, mioData, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f.writeState(t, state.Record{Version: state.Version, SelectedProvider: "work"})
@@ -628,10 +622,13 @@ func TestRuntimeWarningsSucceedAndDNSSliceLimitation(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("warning start exit = %d; stdout=%q stderr=%q", res.code, res.stdout, res.stderr)
 	}
-	for _, want := range []string{"Warning: dashboard", "Warning: cache", "Warning: dns"} {
+	for _, want := range []string{"Warning: dashboard", "Warning: cache"} {
 		if !strings.Contains(res.stdout, want) {
 			t.Errorf("start stdout = %q, want %q", res.stdout, want)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(f.stateDir, "dns.json")); !os.IsNotExist(err) {
+		t.Errorf("disabled DNS management wrote dns.json: %v", err)
 	}
 
 	statusJSON := f.run(t, "status", "--json")
@@ -645,7 +642,7 @@ func TestRuntimeWarningsSucceedAndDNSSliceLimitation(t *testing.T) {
 	if !status.Running || !status.Healthy {
 		t.Errorf("warning status = running:%v healthy:%v checks:%#v", status.Running, status.Healthy, status.Checks)
 	}
-	for _, want := range []string{"dashboard", "cache", "dns"} {
+	for _, want := range []string{"dashboard", "cache"} {
 		found := false
 		for _, check := range status.Checks {
 			if check.Name == want && check.Status == "warning" {
@@ -656,7 +653,16 @@ func TestRuntimeWarningsSucceedAndDNSSliceLimitation(t *testing.T) {
 			t.Errorf("status missing warning check %q: %#v", want, status.Checks)
 		}
 	}
-	if len(status.Warnings) < 3 {
+	dnsInfo := false
+	for _, check := range status.Checks {
+		if check.Name == "dns" && check.Status == "info" && strings.Contains(check.Detail, "disabled") {
+			dnsInfo = true
+		}
+	}
+	if !dnsInfo {
+		t.Errorf("status missing disabled dns info check: %#v", status.Checks)
+	}
+	if len(status.Warnings) < 2 {
 		t.Errorf("status warnings = %#v", status.Warnings)
 	}
 	if res := f.run(t, "stop"); res.code != 0 {

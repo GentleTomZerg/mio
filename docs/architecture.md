@@ -140,9 +140,10 @@ type HealthChecker interface {
 }
 
 type DNSManager interface {
-    Capture(context.Context) (platform.DNSRecord, error)
-    Apply(context.Context, platform.DNSRecord) error
-    Restore(context.Context, platform.DNSRecord) error
+    Supported() bool
+    ResolveService(context.Context, string) (string, error)
+    Read(context.Context, string) (platform.DNSConfig, error)
+    Write(context.Context, string, platform.DNSConfig) error
 }
 ```
 

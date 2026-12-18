@@ -283,3 +283,49 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 		t.Errorf("%s permissions = %o, want %o", path, got, want)
 	}
 }
+
+func TestDNSPersistsPrivateRecordAndClears(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if _, exists, err := LoadDNS(stateDir); err != nil || exists {
+		t.Fatalf("LoadDNS(missing) exists=%v err=%v", exists, err)
+	}
+	record := DNSRecord{
+		Version:  Version,
+		Service:  "Thunderbolt Bridge",
+		Original: DNSValue{Mode: "explicit", Servers: []string{"203.0.113.10", "203.0.113.20"}},
+		Applied:  DNSValue{Mode: "explicit", Servers: []string{"198.18.0.2"}},
+	}
+	if err := SaveDNS(stateDir, record); err != nil {
+		t.Fatalf("SaveDNS() error = %v", err)
+	}
+	assertMode(t, stateDir, 0o700)
+	assertMode(t, filepath.Join(stateDir, "dns.json"), 0o600)
+	loaded, exists, err := LoadDNS(stateDir)
+	if err != nil || !exists {
+		t.Fatalf("LoadDNS() exists=%v err=%v", exists, err)
+	}
+	if loaded.Service != record.Service || loaded.Original.Mode != "explicit" || len(loaded.Original.Servers) != 2 || loaded.Original.Servers[0] != "203.0.113.10" || loaded.Original.Servers[1] != "203.0.113.20" {
+		t.Fatalf("loaded DNS record = %#v", loaded)
+	}
+	if loaded.Applied.Mode != "explicit" || len(loaded.Applied.Servers) != 1 || loaded.Applied.Servers[0] != "198.18.0.2" {
+		t.Fatalf("loaded applied DNS = %#v", loaded.Applied)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "dns.json"), []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadDNS(stateDir); err == nil {
+		t.Fatal("LoadDNS(malformed) expected error")
+	}
+	if err := SaveDNS(stateDir, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearDNS(stateDir); err != nil {
+		t.Fatalf("ClearDNS() error = %v", err)
+	}
+	if _, exists, err := LoadDNS(stateDir); err != nil || exists {
+		t.Fatalf("after ClearDNS exists=%v err=%v", exists, err)
+	}
+	if err := ClearDNS(stateDir); err != nil {
+		t.Fatalf("repeated ClearDNS() error = %v", err)
+	}
+}

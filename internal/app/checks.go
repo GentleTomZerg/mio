@@ -60,17 +60,6 @@ func buildCacheCheck(providerName string, provider config.Provider, found bool, 
 	return health.CheckResult{Name: "cache", Status: health.StatusPass, Detail: fmt.Sprintf("fresh (%s old)", age.Round(time.Second))}
 }
 
-func buildDNSCheck(prefs config.Preferences) health.CheckResult {
-	if prefs.DNS.Manage {
-		return health.CheckResult{
-			Name:   "dns",
-			Status: health.StatusWarning,
-			Detail: "managed system DNS is not applied in this runtime slice; system DNS left unchanged",
-		}
-	}
-	return health.CheckResult{Name: "dns", Status: health.StatusInfo, Detail: "managed system DNS disabled"}
-}
-
 func buildRecoveryCheck(reasons []string) health.CheckResult {
 	if len(reasons) == 0 {
 		return health.CheckResult{Name: "recovery", Status: health.StatusPass, Detail: "none"}

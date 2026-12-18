@@ -27,6 +27,14 @@ type SubscriptionManager interface {
 	Ensure(context.Context, config.Provider) (subscription.Snapshot, error)
 }
 
+// DNSManager owns system resolver settings for the runtime lifecycle.
+type DNSManager interface {
+	Supported() bool
+	ResolveService(ctx context.Context, selection string) (string, error)
+	Read(ctx context.Context, service string) (platform.DNSConfig, error)
+	Write(ctx context.Context, service string, config platform.DNSConfig) error
+}
+
 // StartOptions controls one start operation.
 type StartOptions struct {
 	Provider string
@@ -39,6 +47,7 @@ type App struct {
 	Preferences   config.Preferences
 	Process       Process
 	Subscriptions SubscriptionManager
+	DNS           DNSManager
 	Now           func() time.Time
 	HealthCheck   func(context.Context, health.Target) health.Result
 }
@@ -63,6 +72,7 @@ func NewWithAdapters(paths config.Paths, catalog config.Catalog, prefs config.Pr
 		Preferences:   prefs,
 		Process:       process,
 		Subscriptions: subscriptions,
+		DNS:           platform.NewDNS(),
 		Now:           time.Now,
 	}
 }

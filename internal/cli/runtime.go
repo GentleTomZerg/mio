@@ -95,14 +95,21 @@ func (c *cli) stop(ctx context.Context, out io.Writer) error {
 	}
 	if result.AlreadyStopped {
 		if result.Provider != "" {
-			_, err = fmt.Fprintf(out, "Provider %s is already stopped (generation %s)\n", result.Provider, result.Generation)
+			if _, err := fmt.Fprintf(out, "Provider %s is already stopped (generation %s)\n", result.Provider, result.Generation); err != nil {
+				return err
+			}
+		} else if _, err := fmt.Fprintln(out, "Already stopped"); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(out, "Already stopped")
+	} else if _, err := fmt.Fprintf(out, "Stopped provider %s (generation %s)\n", result.Provider, result.Generation); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Stopped provider %s (generation %s)\n", result.Provider, result.Generation)
-	return err
+	for _, warning := range result.Warnings {
+		if _, err := fmt.Fprintf(out, "Warning: %s\n", warning); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *cli) status(ctx context.Context, out io.Writer, asJSON bool) error {

@@ -153,7 +153,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	}
 	checks = append(checks,
 		a.cacheCheckForProvider(providerName, now),
-		buildDNSCheck(a.Preferences),
+		a.dnsCheck(ctx, running),
 		buildRecoveryCheck(recoveryReasons),
 	)
 	if selectionErr != nil {

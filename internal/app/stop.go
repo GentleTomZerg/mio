@@ -17,6 +17,7 @@ type StopResult struct {
 	AlreadyStopped bool
 	Provider       string
 	Generation     string
+	Warnings       []string
 }
 
 // Stop signals only the verified owned instance and reconciles state.
@@ -78,6 +79,7 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].pid < candidates[j].pid })
 
 	stoppedAny := false
+	var processErr error
 	for _, candidate := range candidates {
 		_, checkErr := a.Process.Check(candidate.inst)
 		switch {
@@ -93,31 +95,37 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 				Instance:          instanceToState(candidate.inst),
 			}
 			if err := state.SavePending(a.Paths.StateDir, stopPending); err != nil {
-				return StopResult{}, err
+				processErr = err
+				break
 			}
+			pendingExists = true
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			stopErr := a.Process.Stop(stopCtx, candidate.inst)
 			cancel()
 			if stopErr != nil {
-				return StopResult{}, fmt.Errorf("stop owned process %d: %w", candidate.inst.PID, stopErr)
+				processErr = fmt.Errorf("stop owned process %d: %w", candidate.inst.PID, stopErr)
+				break
 			}
 			stoppedAny = true
 		case errors.Is(checkErr, mihomo.ErrProcessExited):
 			// Stale evidence is reconciled below.
 		case errors.Is(checkErr, mihomo.ErrIdentityMismatch):
-			return StopResult{}, fmt.Errorf("process conflict: recorded pid %d does not match owned instance identity; refusing to signal foreign process", candidate.inst.PID)
+			processErr = fmt.Errorf("process conflict: recorded pid %d does not match owned instance identity; refusing to signal foreign process", candidate.inst.PID)
 		default:
-			return StopResult{}, fmt.Errorf("inspect recorded instance: %w", checkErr)
+			processErr = fmt.Errorf("inspect recorded instance: %w", checkErr)
+		}
+		if processErr != nil {
+			break
 		}
 	}
 
-	if record.Instance != nil {
+	if processErr == nil && record.Instance != nil {
 		record.Instance = nil
 		if err := state.Save(a.Paths.StateDir, record); err != nil {
-			return StopResult{}, fmt.Errorf("reconcile state after stop: %w", err)
+			processErr = fmt.Errorf("reconcile state after stop: %w", err)
 		}
 	}
-	if pendingExists {
+	if processErr == nil && pendingExists {
 		referenced := make(map[string]struct{})
 		if record.Deployment != nil && record.Deployment.Generation != "" {
 			referenced[record.Deployment.Generation] = struct{}{}
@@ -131,10 +139,24 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 			}
 		}
 	}
-	if pendingExists || stoppedAny {
+
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	dnsWarnings, dnsErr := a.reconcileRecordedDNS(cleanupCtx)
+	cancel()
+	result.Warnings = append(result.Warnings, dnsWarnings...)
+	if processErr == nil && dnsErr == nil && (pendingExists || stoppedAny) {
 		if err := state.ClearPending(a.Paths.StateDir); err != nil {
-			return StopResult{}, fmt.Errorf("clear pending state after stop: %w", err)
+			processErr = fmt.Errorf("clear pending state after stop: %w", err)
 		}
+	}
+	if processErr != nil && dnsErr != nil {
+		return result, fmt.Errorf("%w; DNS reconciliation failed: %v", processErr, dnsErr)
+	}
+	if processErr != nil {
+		return result, processErr
+	}
+	if dnsErr != nil {
+		return result, fmt.Errorf("reconcile managed DNS: %w", dnsErr)
 	}
 	result.AlreadyStopped = !stoppedAny
 	return result, nil
