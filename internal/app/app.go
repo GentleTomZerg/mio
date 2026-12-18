@@ -11,6 +11,7 @@ import (
 	"github.com/GentleTomZerg/mio/internal/mihomo"
 	"github.com/GentleTomZerg/mio/internal/platform"
 	"github.com/GentleTomZerg/mio/internal/state"
+	"github.com/GentleTomZerg/mio/internal/subscription"
 )
 
 // Process is the owned-process adapter used by app workflows.
@@ -21,6 +22,11 @@ type Process interface {
 	Stop(ctx context.Context, inst mihomo.Instance) error
 }
 
+// SubscriptionManager supplies usable provider cache data for activation.
+type SubscriptionManager interface {
+	Ensure(context.Context, config.Provider) (subscription.Snapshot, error)
+}
+
 // StartOptions controls one start operation.
 type StartOptions struct {
 	Provider string
@@ -28,12 +34,13 @@ type StartOptions struct {
 
 // App holds resolved configuration and adapters for one invocation.
 type App struct {
-	Paths       config.Paths
-	Catalog     config.Catalog
-	Preferences config.Preferences
-	Process     Process
-	Now         func() time.Time
-	HealthCheck func(context.Context, health.Target) health.Result
+	Paths         config.Paths
+	Catalog       config.Catalog
+	Preferences   config.Preferences
+	Process       Process
+	Subscriptions SubscriptionManager
+	Now           func() time.Time
+	HealthCheck   func(context.Context, health.Target) health.Result
 }
 
 // New constructs an App with concrete adapters.
@@ -44,12 +51,19 @@ func New(paths config.Paths, catalog config.Catalog, prefs config.Preferences) *
 
 // NewWithProcess constructs an App with an injected process adapter.
 func NewWithProcess(paths config.Paths, catalog config.Catalog, prefs config.Preferences, process Process) *App {
+	subscriptions := subscription.NewManager(prefs.Mihomo.Binary, prefs.Mihomo.Home, prefs.Health.StartupTimeout)
+	return NewWithAdapters(paths, catalog, prefs, process, subscriptions)
+}
+
+// NewWithAdapters constructs an App with injected process and subscription adapters.
+func NewWithAdapters(paths config.Paths, catalog config.Catalog, prefs config.Preferences, process Process, subscriptions SubscriptionManager) *App {
 	return &App{
-		Paths:       paths,
-		Catalog:     catalog,
-		Preferences: prefs,
-		Process:     process,
-		Now:         time.Now,
+		Paths:         paths,
+		Catalog:       catalog,
+		Preferences:   prefs,
+		Process:       process,
+		Subscriptions: subscriptions,
+		Now:           time.Now,
 	}
 }
 

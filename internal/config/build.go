@@ -23,6 +23,18 @@ type BuildResult struct {
 	Report  overlay.Report
 }
 
+// ImportWarnings returns value-free warnings for skipped or warned import rules.
+func (r BuildResult) ImportWarnings() []string {
+	var warnings []string
+	for _, change := range r.Report.Changes {
+		switch change.Outcome {
+		case overlay.OutcomeSkipped, overlay.OutcomeWarning:
+			warnings = append(warnings, fmt.Sprintf("imports: %s [%s] %s (%s)", change.Path, change.Mode, change.Outcome, change.Reason))
+		}
+	}
+	return warnings
+}
+
 // LoadBase reads and parses base.yaml without validating or rewriting it.
 func LoadBase(path string) (*yaml.Node, error) {
 	data, err := os.ReadFile(path)

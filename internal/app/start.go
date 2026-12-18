@@ -118,7 +118,7 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 	if err != nil {
 		return StartResult{}, err
 	}
-	snapshot, err := subscription.LoadSnapshot(provider, a.Preferences.Mihomo.Home)
+	snapshot, err := a.ensureSubscription(ctx, provider)
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -130,6 +130,8 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 	if err != nil {
 		return StartResult{}, err
 	}
+	preparationWarnings := snapshotWarnings(snapshot)
+	preparationWarnings = append(preparationWarnings, built.ImportWarnings()...)
 	endpoints, err := config.DeriveEndpoints(built.Runtime)
 	if err != nil {
 		return StartResult{}, err
@@ -228,10 +230,11 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 	result := a.runHealth(ctx, target)
 	checks := append([]health.CheckResult{}, result.Checks...)
 	checks = append(checks,
-		a.cacheCheckForProvider(resolution.Name, a.now()),
+		buildCacheCheck(resolution.Name, provider, true, snapshot, nil, a.now()),
 		buildDNSCheck(a.Preferences),
 	)
 	warnings := warningsFromChecks(checks)
+	warnings = append(warnings, preparationWarnings...)
 
 	_, finalCheckErr := a.Process.Check(inst)
 	if !result.Healthy() || finalCheckErr != nil {
@@ -280,6 +283,20 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 		Checks:     checks,
 		Warnings:   warnings,
 	}, nil
+}
+
+func (a *App) ensureSubscription(ctx context.Context, provider config.Provider) (subscription.Snapshot, error) {
+	if a.Subscriptions != nil {
+		return a.Subscriptions.Ensure(ctx, provider)
+	}
+	return subscription.LoadSnapshot(provider, a.Preferences.Mihomo.Home)
+}
+
+func snapshotWarnings(snapshot subscription.Snapshot) []string {
+	if snapshot.Warning == "" {
+		return nil
+	}
+	return []string{"preparation: " + snapshot.Warning}
 }
 
 func displayProvider(name string) string {

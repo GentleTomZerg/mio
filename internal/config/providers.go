@@ -214,6 +214,17 @@ func (p Provider) Interval() (time.Duration, bool) {
 	return time.Duration(seconds) * time.Second, true
 }
 
+// RequiredImportNames returns required import paths in declaration order.
+func (p Provider) RequiredImportNames() []string {
+	var names []string
+	for _, rule := range p.Imports {
+		if rule.Required {
+			names = append(names, overlay.FormatPath(rule.Path))
+		}
+	}
+	return names
+}
+
 // HeaderKeys returns configured header names in sorted order without values.
 func (p Provider) HeaderKeys() []string {
 	node := resolveAliasNode(lookupField(p.Definition, "header"))
