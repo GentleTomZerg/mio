@@ -56,8 +56,6 @@ arguments and invalid combinations produce usage errors.
 | `doctor` | Inspect binary availability, paths, permissions, policy, cache, conflicts, interrupted operations and DNS ownership without fetching, elevating or repairing. |
 | `recover` | Reconcile an interrupted operation using recorded evidence. Report unresolved ownership or recovery failures. |
 | `logs [--follow] [--lines N]` | Read bounded runtime logs. Follow waits for more entries until interrupted. |
-| `shell init bash\|zsh` | Emit shell integration for the named shell. |
-| `env [on\|off]` | Emit safely quoted export or unset statements. Bare `env` emits exports. The installed wrapper applies on/off in the caller. |
 | `version` | Print the mio build version without loading configuration. |
 
 ### Temporary selection
@@ -76,20 +74,6 @@ different provider on an already running process returns a conflict with a
 suggestion to restart or switch. An unhealthy process must be reported.
 An ordinary restart resolves the next-start selection. Reload follows the
 running deployment. See [provider resolution](configuration.md#provider-resolution).
-
-### Shell integration
-
-```sh
-eval "$(mio shell init zsh)"   # use bash for Bash
-mio env on
-mio env off
-```
-
-The wrapper intercepts only the two environment mutations. Use `command mio`
-to delegate everything else. Apply only successful output from the executable.
-Set or unset both cases of `http_proxy`, `https_proxy`, `ftp_proxy` and
-`all_proxy` using the effective local proxy endpoint. Keep diagnostics on
-stderr. No legacy aliases are installed.
 
 ## Results and automation
 
@@ -127,5 +111,4 @@ configuration and unfiltered subprocess output from diagnostics.
 - A failed preparation leaves the previous instance serving traffic. Activation
   failure follows [recovery rules](lifecycle.md#recovery).
 - A crash cannot silently turn a pending generation into a successful selection.
-- Bash and Zsh can change their own environment without sourcing repository code.
 - Required platform evidence and the cutover checklist live in [migration](migration.md).

@@ -44,7 +44,7 @@ Run shell tests separately while the nested engine module exists.
 | --- | --- | --- |
 | 1. Overlay | New root module and pure path, rule, merge and report code | Table tests cover escapes, collisions, required values, malformed data, recursive merge, stable list equality and immutable inputs. |
 | 2. Config | Typed preferences, native YAML, catalog and offline build | Golden tests preserve unknown native fields, strip x-mio, select one provider and prove no network access or secret output. |
-| 3. CLI | Cobra tree, init, shell integration, inspection and JSON | Help works without files. Test exit codes, path precedence, redaction, repeated init and quoting in Bash and Zsh. |
+| 3. CLI | Cobra tree, init, inspection and JSON | Help works without files. Test exit codes, path precedence, redaction and repeated init. |
 | 4. State | Generations, locking, pending operations and DNS records | Use temporary directories and independent processes for lock contention. Inject crashes around each durable write. |
 | 5. Subscriptions | Cache access and verified isolated bootstrap | Test missing, stale, unreadable and malformed input, custom headers, timeouts and preservation of an active deployment. |
 | 6. Runtime | Owned process, controller, privilege and DNS adapters | Exercise the real binary on both OSes. Verify no foreign process is stopped, original DNS survives restart and external DNS changes are preserved. |
@@ -102,7 +102,7 @@ is on PATH. Keep the installed binary distinct from the old local helper.
 | Long-form `to` | No direct equivalent. Redesign the rule or configure the destination locally. |
 | Multiple active providers | Choose one. Review proxy groups and rules for references to removed providers. |
 | `mio switch NAME` and `mio build` | Use `mio provider switch NAME` and offline `mio config build`. |
-| Sourced `mio.sh` and aliases | Use generated shell integration. Keep personal aliases in dotfiles if desired. |
+| Sourced `mio.sh` and aliases | No replacement. Rely on TUN; keep personal proxy helpers in dotfiles if desired. |
 
 ## Machine cutover and fallback
 
@@ -118,9 +118,9 @@ is on PATH. Keep the installed binary distinct from the old local helper.
       preparation leaves the current working instance untouched.
 - [ ] Test isolated recovery and confirm no unexpected pending records or
       credentials in diagnostic output. Confirm state and logs are private.
-- [ ] Replace the old source line with `eval "$(mio shell init zsh)"` or the
-      Bash equivalent. Test env on/off in the caller. Update current README,
-      repository links and operating instructions at release.
+- [ ] Remove the `mio.sh` source line and the `setproxy`/`unsetproxy` aliases.
+      Update current README, repository links and operating instructions at
+      release.
 
 To revert, stop the new managed instance and check the recorded DNS settings.
 Use doctor and recover if interrupted. Resolve uncertain ownership before

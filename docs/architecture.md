@@ -31,7 +31,7 @@ flowchart TD
 | Directory under mihomo | Responsibility and boundary |
 | --- | --- |
 | `cmd/mio` | Construct adapters manually, install signal cancellation and translate the final result to an exit code. |
-| `internal/cli` | Cobra commands, flags, shell code, human output and JSON. Defer loading needed inputs until command execution so help, init and doctor work on a fresh machine. |
+| `internal/cli` | Cobra commands, flags, human output and JSON. Defer loading needed inputs until command execution so help, init and doctor work on a fresh machine. |
 | `internal/app` | One App with separate files for start, restart, stop, switch, reload, status and recovery. Decide ordering, timeouts, rollback and selection. |
 | `internal/config` | Load settings and provider catalog, parse native YAML, assemble a runtime and derive endpoints. Keep loading separate from Build. |
 | `internal/overlay` | Parse paths, validate rules, apply immutable transformations and return a report. Independent of mihomo and I/O. |
