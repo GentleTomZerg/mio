@@ -50,6 +50,12 @@ type App struct {
 	DNS           DNSManager
 	Now           func() time.Time
 	HealthCheck   func(context.Context, health.Target) health.Result
+
+	// persistState, persistPending and discardPending are optional seams used
+	// by tests to fail durable state writes and cleanup.
+	persistState   func(stateDir string, record state.Record) error
+	persistPending func(stateDir string, pending state.Pending) error
+	discardPending func(stateDir string) error
 }
 
 // New constructs an App with concrete adapters.
@@ -75,6 +81,27 @@ func NewWithAdapters(paths config.Paths, catalog config.Catalog, prefs config.Pr
 		DNS:           platform.NewDNS(),
 		Now:           time.Now,
 	}
+}
+
+func (a *App) saveState(record state.Record) error {
+	if a.persistState != nil {
+		return a.persistState(a.Paths.StateDir, record)
+	}
+	return state.Save(a.Paths.StateDir, record)
+}
+
+func (a *App) savePending(pending state.Pending) error {
+	if a.persistPending != nil {
+		return a.persistPending(a.Paths.StateDir, pending)
+	}
+	return state.SavePending(a.Paths.StateDir, pending)
+}
+
+func (a *App) clearPendingState() error {
+	if a.discardPending != nil {
+		return a.discardPending(a.Paths.StateDir)
+	}
+	return state.ClearPending(a.Paths.StateDir)
 }
 
 func (a *App) now() time.Time {

@@ -28,15 +28,34 @@ type stubProcess struct {
 	launchCalls   int
 	stopCalls     int
 	checkErr      error
+	validateErr   error
+	launchErr     error
+	stopErr       error
+	validateHook  func(context.Context, string) error
+	launchHook    func(context.Context, string) (mihomo.Instance, error)
+	checkHook     func(mihomo.Instance) (platform.ProcessIdentity, error)
+	stopHook      func(context.Context, mihomo.Instance) error
+	launchedPaths []string
+	stopped       []mihomo.Instance
 }
 
-func (p *stubProcess) Validate(context.Context, string) error {
+func (p *stubProcess) Validate(ctx context.Context, runtimePath string) error {
 	p.validateCalls++
-	return nil
+	if p.validateHook != nil {
+		return p.validateHook(ctx, runtimePath)
+	}
+	return p.validateErr
 }
 
-func (p *stubProcess) Launch(context.Context, string) (mihomo.Instance, error) {
+func (p *stubProcess) Launch(ctx context.Context, runtimePath string) (mihomo.Instance, error) {
 	p.launchCalls++
+	p.launchedPaths = append(p.launchedPaths, runtimePath)
+	if p.launchHook != nil {
+		return p.launchHook(ctx, runtimePath)
+	}
+	if p.launchErr != nil {
+		return mihomo.Instance{}, p.launchErr
+	}
 	if p.inst.PID == 0 {
 		p.inst = mihomo.Instance{PID: 43210, StartedAt: time.Unix(1700000000, 0).UTC(), StartToken: "token", Executable: "/stub/mihomo", Arguments: []string{"-f", "runtime.yaml"}, UID: os.Getuid()}
 	}
@@ -44,6 +63,9 @@ func (p *stubProcess) Launch(context.Context, string) (mihomo.Instance, error) {
 }
 
 func (p *stubProcess) Check(inst mihomo.Instance) (platform.ProcessIdentity, error) {
+	if p.checkHook != nil {
+		return p.checkHook(inst)
+	}
 	if p.checkErr != nil {
 		return platform.ProcessIdentity{}, p.checkErr
 	}
@@ -57,9 +79,13 @@ func (p *stubProcess) Check(inst mihomo.Instance) (platform.ProcessIdentity, err
 	}, nil
 }
 
-func (p *stubProcess) Stop(context.Context, mihomo.Instance) error {
+func (p *stubProcess) Stop(ctx context.Context, inst mihomo.Instance) error {
 	p.stopCalls++
-	return nil
+	p.stopped = append(p.stopped, inst)
+	if p.stopHook != nil {
+		return p.stopHook(ctx, inst)
+	}
+	return p.stopErr
 }
 
 type stubSubscriptions struct {
@@ -76,15 +102,16 @@ func (s *stubSubscriptions) Ensure(_ context.Context, provider config.Provider) 
 }
 
 type appFixture struct {
-	paths     config.Paths
-	catalog   config.Catalog
-	prefs     config.Preferences
-	process   *stubProcess
-	subs      *stubSubscriptions
-	dns       *fakeDNS
-	now       time.Time
-	upstream  string
-	cachePath string
+	paths       config.Paths
+	catalog     config.Catalog
+	prefs       config.Preferences
+	process     *stubProcess
+	subs        *stubSubscriptions
+	dns         *fakeDNS
+	healthCheck func(context.Context, health.Target) health.Result
+	now         time.Time
+	upstream    string
+	cachePath   string
 }
 
 func newAppFixture(t *testing.T, providersYAML, baseYAML string) *appFixture {
@@ -128,16 +155,22 @@ func (f *appFixture) app() *App {
 		a.DNS = f.dns
 	}
 	a.Now = func() time.Time { return f.now }
-	a.HealthCheck = func(context.Context, health.Target) health.Result {
-		return health.Result{Checks: []health.CheckResult{
-			{Name: "process", Status: health.StatusPass, Detail: "owned process alive"},
-			{Name: "controller", Status: health.StatusPass, Detail: "ready"},
-			{Name: "provider", Status: health.StatusPass, Detail: "provider loaded"},
-			{Name: "proxy", Status: health.StatusPass, Detail: "forwarding verified"},
-			{Name: "dashboard", Status: health.StatusPass, Detail: "available"},
-		}}
+	if f.healthCheck != nil {
+		a.HealthCheck = f.healthCheck
+	} else {
+		a.HealthCheck = passingHealth
 	}
 	return a
+}
+
+func passingHealth(context.Context, health.Target) health.Result {
+	return health.Result{Checks: []health.CheckResult{
+		{Name: "process", Status: health.StatusPass, Detail: "owned process alive"},
+		{Name: "controller", Status: health.StatusPass, Detail: "ready"},
+		{Name: "provider", Status: health.StatusPass, Detail: "provider loaded"},
+		{Name: "proxy", Status: health.StatusPass, Detail: "forwarding verified"},
+		{Name: "dashboard", Status: health.StatusPass, Detail: "available"},
+	}}
 }
 
 const appBaseYAML = `

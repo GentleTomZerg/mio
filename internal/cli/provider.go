@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -46,6 +48,7 @@ func (c *cli) newProviderCommand() *cobra.Command {
 	cmd.AddCommand(c.newProviderListCommand())
 	cmd.AddCommand(c.newProviderCurrentCommand())
 	cmd.AddCommand(c.newProviderShowCommand())
+	cmd.AddCommand(c.newProviderSwitchCommand())
 	return cmd
 }
 
@@ -130,6 +133,47 @@ func (c *cli) newProviderShowCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	return cmd
+}
+
+func (c *cli) newProviderSwitchCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "switch NAME",
+		Short: "Prepare, validate and select one provider",
+		Args:  exactArgs(1, "provider switch requires a provider name"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(args[0]) == "" {
+				return usagef("provider switch requires a provider name")
+			}
+			return c.providerSwitch(cmd.Context(), cmd.OutOrStdout(), args[0])
+		},
+	}
+}
+
+func (c *cli) providerSwitch(ctx context.Context, out io.Writer, name string) error {
+	paths, catalog, prefs, err := c.loadConfig()
+	if err != nil {
+		return err
+	}
+	a := app.New(paths, catalog, prefs)
+	result, err := a.SwitchDetailed(ctx, name)
+	if err != nil {
+		return err
+	}
+	if result.Running {
+		if _, err := fmt.Fprintf(out, "Switched provider %s (generation %s, pid %d)\n", result.Provider, result.Generation, result.Instance.PID); err != nil {
+			return err
+		}
+	} else {
+		if _, err := fmt.Fprintf(out, "Selected provider %s (generation %s, stopped)\n", result.Provider, result.Generation); err != nil {
+			return err
+		}
+	}
+	for _, warning := range result.Warnings {
+		if _, err := fmt.Fprintf(out, "Warning: %s\n", warning); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *cli) loadConfig() (config.Paths, config.Catalog, config.Preferences, error) {
