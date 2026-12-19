@@ -13,6 +13,7 @@ import (
 	"github.com/GentleTomZerg/mio/internal/config"
 	"github.com/GentleTomZerg/mio/internal/health"
 	"github.com/GentleTomZerg/mio/internal/mihomo"
+	"github.com/GentleTomZerg/mio/internal/platform"
 	"github.com/GentleTomZerg/mio/internal/state"
 	"github.com/GentleTomZerg/mio/internal/subscription"
 )
@@ -253,7 +254,7 @@ func (a *App) doctorPermissions() DoctorCheck {
 			failures = append(failures, fmt.Sprintf("%s %s is not a directory", target.label, target.path))
 			continue
 		}
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok && os.Geteuid() != 0 && int(stat.Uid) != os.Getuid() {
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && !platform.RunningAsRoot() && int(stat.Uid) != os.Getuid() {
 			failures = append(failures, fmt.Sprintf("%s %s is owned by uid %d, not the invoking user %d", target.label, target.path, stat.Uid, os.Getuid()))
 		}
 	}

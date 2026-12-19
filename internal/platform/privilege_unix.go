@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -35,16 +36,27 @@ func NewSudo() *Sudo {
 	return &Sudo{}
 }
 
+// RunningAsRoot reports whether the current process already runs as root.
+func RunningAsRoot() bool {
+	return os.Geteuid() == 0
+}
+
+// NeedsElevation reports whether signaling uid requires sudo elevation.
+func NeedsElevation(uid int) bool {
+	return uid == 0 && !RunningAsRoot()
+}
+
 func (s *Sudo) binary() (string, error) {
+	path := "/usr/bin/sudo"
 	if s != nil && strings.TrimSpace(s.Binary) != "" {
-		return s.Binary, nil
+		path = s.Binary
 	}
-	if info, err := os.Stat("/usr/bin/sudo"); err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0 {
-		return "/usr/bin/sudo", nil
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%w: sudo path %q is not absolute", ErrElevationUnavailable, path)
 	}
-	path, err := exec.LookPath("sudo")
-	if err != nil {
-		return "", fmt.Errorf("%w: sudo executable not found: %v", ErrElevationUnavailable, err)
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("%w: sudo executable %s is unavailable", ErrElevationUnavailable, path)
 	}
 	return path, nil
 }
@@ -116,6 +128,9 @@ func sanitizeCommandError(detail string) string {
 func (s *Sudo) Command(name string, args ...string) (*exec.Cmd, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("elevated command name is empty")
+	}
+	if !filepath.IsAbs(name) {
+		return nil, fmt.Errorf("elevated command path %q is not absolute", name)
 	}
 	path, err := s.binary()
 	if err != nil {

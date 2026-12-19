@@ -35,18 +35,14 @@ func (a *App) tunCheck(ctx context.Context, requirements config.RuntimeRequireme
 	if !requirements.TUN {
 		return health.CheckResult{Name: "tun", Status: health.StatusInfo, Detail: "not enabled"}
 	}
-	return tunCheckResult(requirements, a.checkTUN(ctx, requirements))
+	return tunCheckResult(a.checkTUN(ctx, requirements))
 }
 
-func tunCheckResult(_ config.RuntimeRequirements, err error) health.CheckResult {
+func tunCheckResult(err error) health.CheckResult {
 	if err == nil {
 		return health.CheckResult{Name: "tun", Status: health.StatusPass, Detail: "TUN interface active"}
 	}
-	detail := strings.Join(strings.Fields(err.Error()), " ")
-	if len(detail) > 240 {
-		detail = detail[:237] + "..."
-	}
-	return health.CheckResult{Name: "tun", Status: health.StatusFail, Detail: detail}
+	return health.CheckResult{Name: "tun", Status: health.StatusFail, Detail: sanitizeDoctorError(err)}
 }
 
 func defaultTUNCheck(ctx context.Context, requirements config.RuntimeRequirements, logPath string) error {

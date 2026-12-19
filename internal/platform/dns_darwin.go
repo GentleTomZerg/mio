@@ -133,7 +133,7 @@ func runDNSCommand(ctx context.Context, name string, args ...string) (string, er
 		ctx = context.Background()
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
-	return runDNSCommandWith(ctx, cmd, name, args)
+	return runDNSCommandWith(cmd, name, args)
 }
 
 func runElevatedDNSCommand(ctx context.Context, name string, args ...string) (string, error) {
@@ -148,10 +148,10 @@ func runElevatedDNSCommand(ctx context.Context, name string, args ...string) (st
 	if err != nil {
 		return "", err
 	}
-	return runDNSCommandWith(ctx, cmd, name, args)
+	return runDNSCommandWith(cmd, name, args)
 }
 
-func runDNSCommandWith(_ context.Context, cmd *exec.Cmd, name string, args []string) (string, error) {
+func runDNSCommandWith(cmd *exec.Cmd, name string, args []string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdin = nil
 	cmd.Stdout = &stdout

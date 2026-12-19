@@ -34,7 +34,7 @@ func NewProcess(binary, home, logsDir string) *Process {
 
 // Authenticate ensures privileged operations can run when elevation is needed.
 func (p *Process) Authenticate(ctx context.Context) error {
-	if os.Geteuid() == 0 {
+	if platform.RunningAsRoot() {
 		return nil
 	}
 	if p.Elevation == nil {
@@ -123,7 +123,7 @@ func (p *Process) Launch(ctx context.Context, runtimePath string, opts LaunchOpt
 	if p.Home == "" {
 		return Instance{}, fmt.Errorf("mihomo home directory is not configured")
 	}
-	elevated := opts.Elevated && os.Geteuid() != 0
+	elevated := opts.Elevated && !platform.RunningAsRoot()
 	if elevated {
 		if err := p.Authenticate(ctx); err != nil {
 			return Instance{}, fmt.Errorf("authenticate elevation: %w", err)
@@ -247,16 +247,7 @@ func (p *Process) waitElevatedIdentity(ctx context.Context, launcherPID int, bin
 			if err != nil {
 				continue
 			}
-			if identity.UID != 0 {
-				continue
-			}
-			if !sameExecutable(binary, identity.Executable) {
-				continue
-			}
-			if filepath.Clean(argValue(identity.Arguments, "-f")) != filepath.Clean(runtimePath) {
-				continue
-			}
-			if filepath.Clean(argValue(identity.Arguments, "-d")) != filepath.Clean(p.Home) {
+			if identity.UID != 0 || !matchesLaunch(identity, binary, p.Home, runtimePath) {
 				continue
 			}
 			return identity, nil
@@ -302,18 +293,29 @@ func (p *Process) Locate(ctx context.Context, runtimePath string) ([]Instance, e
 		if identity.UID != os.Getuid() && identity.UID != 0 {
 			continue
 		}
-		if !sameExecutable(binary, identity.Executable) {
-			continue
-		}
-		if filepath.Clean(argValue(identity.Arguments, "-f")) != wantPath {
-			continue
-		}
-		if wantHome != "" && filepath.Clean(argValue(identity.Arguments, "-d")) != wantHome {
+		if !matchesLaunch(identity, binary, wantHome, wantPath) {
 			continue
 		}
 		matches = append(matches, FromIdentity(identity))
 	}
 	return matches, nil
+}
+
+func matchesLaunch(identity platform.ProcessIdentity, binary, home, runtimePath string) bool {
+	if !sameExecutable(binary, identity.Executable) {
+		return false
+	}
+	gotRuntime := argValue(identity.Arguments, "-f")
+	if gotRuntime == "" || filepath.Clean(gotRuntime) != filepath.Clean(runtimePath) {
+		return false
+	}
+	if home != "" {
+		gotHome := argValue(identity.Arguments, "-d")
+		if gotHome == "" || filepath.Clean(gotHome) != filepath.Clean(home) {
+			return false
+		}
+	}
+	return true
 }
 
 func argValue(arguments []string, flag string) string {
@@ -390,7 +392,7 @@ func (p *Process) Stop(ctx context.Context, inst Instance) error {
 }
 
 func (p *Process) signal(ctx context.Context, inst Instance, sig syscall.Signal) error {
-	if inst.UID == 0 && os.Geteuid() != 0 {
+	if platform.NeedsElevation(inst.UID) {
 		if p.Elevation == nil {
 			return fmt.Errorf("%w: no privilege adapter configured", platform.ErrElevationUnavailable)
 		}
@@ -474,11 +476,8 @@ func ensureUserOwnedDir(path, label string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("%s %s is not a directory", label, path)
 	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok && os.Geteuid() != 0 && int(stat.Uid) != os.Getuid() {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && !platform.RunningAsRoot() && int(stat.Uid) != os.Getuid() {
 		return fmt.Errorf("%s %s is owned by uid %d, not the invoking user %d: run 'sudo chown -R %d:%d %s' once to repair root-owned legacy files", label, path, stat.Uid, os.Getuid(), os.Getuid(), os.Getgid(), path)
-	}
-	if err := os.Chmod(path, 0o700); err != nil {
-		return err
 	}
 	return nil
 }

@@ -40,12 +40,16 @@ func readCalls(t *testing.T, path string) []string {
 }
 
 func TestSudoCommandConstruction(t *testing.T) {
-	sudo := &Sudo{Binary: "/custom/sudo"}
+	sudoPath := writeFakeSudo(t, "exit 0\n")
+	sudo := &Sudo{Binary: sudoPath}
 	cmd, err := sudo.Command("/opt/mihomo", "-d", "/home", "-f", "/runtime")
 	if err != nil {
 		t.Fatalf("Command() error = %v", err)
 	}
-	want := []string{"/custom/sudo", "-n", "--", "/opt/mihomo", "-d", "/home", "-f", "/runtime"}
+	if _, err := sudo.Command("mihomo"); err == nil {
+		t.Fatal("Command(relative) expected error")
+	}
+	want := []string{sudoPath, "-n", "--", "/opt/mihomo", "-d", "/home", "-f", "/runtime"}
 	if len(cmd.Args) != len(want) {
 		t.Fatalf("Command().Args = %#v, want %#v", cmd.Args, want)
 	}

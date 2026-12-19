@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GentleTomZerg/mio/internal/mihomo"
+	"github.com/GentleTomZerg/mio/internal/platform"
 	"github.com/GentleTomZerg/mio/internal/state"
 )
 
@@ -64,9 +65,10 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 		_, checkErr := a.Process.Check(inst)
 		switch {
 		case checkErr == nil:
-			if inst.UID == 0 && os.Geteuid() != 0 {
+			if platform.NeedsElevation(inst.UID) {
 				if err := a.Process.Authenticate(ctx); err != nil {
-					return result, fmt.Errorf("authenticate elevation to stop owned process %d: %w", inst.PID, err)
+					processErr = fmt.Errorf("authenticate elevation to stop owned process %d: %w; recovery evidence retained; run 'mio doctor' then 'mio recover'", inst.PID, err)
+					break
 				}
 			}
 			stopPending := state.Pending{

@@ -57,11 +57,11 @@ func TestDefaultTUNCheckFallsBackToInterfaceAddress(t *testing.T) {
 }
 
 func TestTUNCheckResultStatuses(t *testing.T) {
-	ok := tunCheckResult(config.RuntimeRequirements{TUN: true}, nil)
+	ok := tunCheckResult(nil)
 	if ok.Name != "tun" || ok.Status != health.StatusPass {
 		t.Errorf("pass result = %#v", ok)
 	}
-	failed := tunCheckResult(config.RuntimeRequirements{TUN: true}, context.DeadlineExceeded)
+	failed := tunCheckResult(context.DeadlineExceeded)
 	if failed.Name != "tun" || failed.Status != health.StatusFail || !strings.Contains(failed.Detail, "deadline") {
 		t.Errorf("fail result = %#v", failed)
 	}

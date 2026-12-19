@@ -264,8 +264,8 @@ func TestStopPrivilegedInstanceAuthenticatesBeforePersistingIntent(t *testing.T)
 	f.process.authenticateErr = errors.New("authorization cancelled")
 
 	_, err = f.app().StopDetailed(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "authenticate elevation") {
-		t.Fatalf("StopDetailed() error = %v, want authentication failure", err)
+	if err == nil || !strings.Contains(err.Error(), "authenticate elevation") || !strings.Contains(err.Error(), "recovery evidence retained") {
+		t.Fatalf("StopDetailed() error = %v, want actionable authentication failure", err)
 	}
 	if f.process.stopCalls != 0 {
 		t.Errorf("stop calls = %d, want 0", f.process.stopCalls)

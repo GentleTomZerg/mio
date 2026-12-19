@@ -12,6 +12,7 @@ import (
 	"github.com/GentleTomZerg/mio/internal/config"
 	"github.com/GentleTomZerg/mio/internal/health"
 	"github.com/GentleTomZerg/mio/internal/mihomo"
+	"github.com/GentleTomZerg/mio/internal/platform"
 	"github.com/GentleTomZerg/mio/internal/state"
 	"github.com/GentleTomZerg/mio/internal/subscription"
 )
@@ -556,11 +557,11 @@ func (a *App) verifyPreviousDeployment(ctx context.Context, providerName, genera
 }
 
 func (a *App) authenticateActivation(ctx context.Context, req activationRequest, cand preparedActivation) error {
-	if !req.Launch || os.Geteuid() == 0 {
+	if !req.Launch || platform.RunningAsRoot() {
 		return nil
 	}
 	needLaunch := cand.requirements.TUN
-	needStop := req.Replace && req.Previous.Instance.UID == 0
+	needStop := req.Replace && platform.NeedsElevation(req.Previous.Instance.UID)
 	if !needLaunch && !needStop {
 		return nil
 	}

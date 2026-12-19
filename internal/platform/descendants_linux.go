@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -49,20 +48,5 @@ func DescendantPIDs(root int) ([]int, error) {
 		}
 		children[ppid] = append(children[ppid], pid)
 	}
-	return descendantsFromLinux(root, children), nil
-}
-
-func descendantsFromLinux(root int, children map[int][]int) []int {
-	result := make([]int, 0)
-	queue := append([]int(nil), children[root]...)
-	sort.Ints(queue)
-	for len(queue) > 0 {
-		pid := queue[0]
-		queue = queue[1:]
-		result = append(result, pid)
-		next := append([]int(nil), children[pid]...)
-		sort.Ints(next)
-		queue = append(queue, next...)
-	}
-	return result
+	return descendantsFrom(root, children), nil
 }
