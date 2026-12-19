@@ -1,6 +1,6 @@
 VERSION := $(shell git describe --tags --always --dirty)
 LDFLAGS := -ldflags "-X main.version=$(VERSION)"
-BIN := mio-go
+BIN := mio
 
 .PHONY: build test vet check install
 
