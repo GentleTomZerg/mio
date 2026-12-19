@@ -78,8 +78,8 @@ if initialization needs unavailable network access or unsupported upstream
 behavior. The mechanism remains subject to the phase 0 experiments.
 
 Mihomo may refresh nodes independently of imported fields. Rebuild imports on
-start, restart, reload and switch. No promise of continuous synchronization.
-Expose observed cache age so the user can decide when to reload.
+start, restart and switch. No promise of continuous synchronization.
+Expose observed cache age so the user can decide when to restart.
 
 ## Ownership and privileges
 
@@ -90,9 +90,9 @@ consistent committed state and report pending work.
 
 Verify PID, launch identity, executable and evidence linking the process to the
 managed instance before signaling it or using its controller. Recheck identity
-after waiting. A reload can change the generation without changing launch
-arguments. A name match, controller response or PID alone is insufficient.
-Refuse to adopt an unrelated instance. Report conflicts without stopping it.
+after waiting. A new generation always runs in a new process. A name match,
+controller response or PID alone is insufficient. Refuse to adopt an unrelated
+instance. Report conflicts without stopping it.
 
 Run mio as the invoking user. Request elevation only for operations requiring
 it, such as TUN launch, signaling a privileged child or macOS resolver changes.
@@ -109,9 +109,10 @@ after privileged work. Wait for verified exit before reusing ports.
 3. Record the old deployment, selection, whether it was running, the candidate,
    intended selection and operation in pending.json. Persist intent before
    each external change and update observed identity afterward.
-4. For a stopped switch, commit without launching. Otherwise start, restart or
-   reload as specified below. Capture and persist DNS ownership before applying
-   a change. Wait for the local resolver to be usable before redirecting DNS.
+4. For a stopped switch, commit without launching. Otherwise start or replace
+   the process as specified below. Capture and persist DNS ownership before
+   applying a change. Wait for the local resolver to be usable before redirecting
+   DNS.
 5. Verify critical checks against the candidate. If successful, atomically
    replace state.json with deployment and selection together. Only switch
    changes the saved selection.
@@ -122,15 +123,13 @@ after privileged work. Wait for verified exit before reusing ports.
 | --- | --- | --- |
 | Start | Verify existing health, report explicit provider conflict | Prepare and launch |
 | Restart | Prepare, stop, wait, launch | Start |
-| Switch | Reload only for verified compatible changes, otherwise planned restart | Prepare and commit selection |
-| Reload | Rebuild running provider and apply through verified controller | Return operational error |
+| Switch | Prepare, stop old, wait, launch candidate | Prepare and commit selection |
 | Stop | Record intent, stop, wait, restore DNS | Reconcile DNS, then succeed if clean |
 
-A rejected controller request never triggers a blind restart. Inspect actual
-state after timeouts or ambiguous replies. Explicit reload reports the need
-for restart when live application is unsupported. Until reload is proven for a
-given change, switching uses planned restart. Stop and repeated start succeed
-only when their intended state is established.
+There is no live reload path. Every applied rebuild replaces the owned process,
+so a rejected or partial controller response can never leave a half-applied
+config. Stop and repeated start succeed only when their intended state is
+established.
 
 ## Health policy
 

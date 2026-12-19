@@ -32,7 +32,7 @@ flowchart TD
 | --- | --- |
 | `cmd/mio` | Construct adapters manually, install signal cancellation and translate the final result to an exit code. |
 | `internal/cli` | Cobra commands, flags, human output and JSON. Defer loading needed inputs until command execution so help, init and doctor work on a fresh machine. |
-| `internal/app` | One App with separate files for start, restart, stop, switch, reload, status and recovery. Decide ordering, timeouts, rollback and selection. |
+| `internal/app` | One App with separate files for start, restart, stop, switch, status and recovery. Decide ordering, timeouts, rollback and selection. |
 | `internal/config` | Load settings and provider catalog, parse native YAML, assemble a runtime and derive endpoints. Keep loading separate from Build. |
 | `internal/overlay` | Parse paths, validate rules, apply immutable transformations and return a report. Independent of mihomo and I/O. |
 | `internal/subscription` | Read cache snapshots and coordinate isolated preparation through mihomo. Own no periodic updater. |
@@ -113,7 +113,7 @@ Build or Apply. Use a nil subscription for an absent cache.
 Define small interfaces at the consumer in app. Pass concrete settings,
 a concrete state store and explicit adapters to a constructor. Avoid global
 mutable settings. Capture a process instance with verified identity and pass
-it through stop and reload so the adapter can recheck before acting.
+it through stop and replace so the adapter can recheck before acting.
 
 ```go
 // internal/app, illustrative boundaries
@@ -124,7 +124,8 @@ type Process interface {
 }
 
 type Controller interface {
-    Reload(context.Context, mihomo.Instance, string) error
+    Ready(context.Context, mihomo.Instance) error
+    ProviderLoaded(context.Context, mihomo.Instance, string) (bool, int, error)
 }
 
 type Validator interface {
@@ -158,7 +159,6 @@ type StartOptions struct { Provider string }
 func (a *App) Start(ctx context.Context, opts StartOptions) error
 func (a *App) Restart(ctx context.Context, opts StartOptions) error
 func (a *App) Switch(ctx context.Context, name string) error
-func (a *App) Reload(ctx context.Context) error
 func (a *App) Stop(ctx context.Context) error
 func (a *App) Recover(ctx context.Context) error
 func (a *App) Status(ctx context.Context) (Status, error)

@@ -30,7 +30,7 @@ mio status
 Offline validation can report a missing required import on a fresh machine.
 In that case run the switch to prepare the cache, then repeat validation.
 Switching while stopped leaves the proxy stopped. After editing the base,
-inspect adjustments with `mio config explain` and apply them with `mio reload`.
+inspect adjustments with `mio config explain` and apply them with `mio restart`.
 
 ## Command contract
 
@@ -50,8 +50,7 @@ arguments and invalid combinations produce usage errors.
 | `config explain [--provider NAME]` | Show cache provenance, modes, changes, skips, conflicts and required failures without printing values. |
 | `start [--provider NAME]` | Ensure the requested deployment is running and healthy. A temporary provider leaves selection intact. |
 | `stop` | Stop only the owned process, restore managed DNS and reconcile leftover state even if the process already exited. |
-| `restart [--provider NAME]` | Prepare first, then replace the owned process. Start if stopped. |
-| `reload` | Rebuild for the running provider and apply to the live process. Fail if stopped or a restart is required. |
+| `restart [--provider NAME]` | Prepare first, then replace the owned process. Start if stopped. Does not change persisted selection. |
 | `status` | Report live identity, provider, generation, uptime, checks, warnings and recovery needs. |
 | `doctor` | Inspect binary availability, paths, permissions, policy, cache, conflicts, interrupted operations and DNS ownership without fetching, elevating or repairing. |
 | `recover` | Reconcile an interrupted operation using recorded evidence. Report unresolved ownership or recovery failures. |
@@ -63,17 +62,20 @@ arguments and invalid combinations produce usage errors.
 ```sh
 mio provider switch work
 mio start --provider travel
-mio reload                   # travel
 mio provider current         # work selected, travel running
 mio stop
 mio start                    # work
 ```
 
+Mio has no live reload. Applying a rebuilt runtime always replaces the owned
+process, so switch, restart and start share one simple path.
+
 An ordinary start against a healthy running process is a no-op. An explicit
 different provider on an already running process returns a conflict with a
 suggestion to restart or switch. An unhealthy process must be reported.
-An ordinary restart resolves the next-start selection. Reload follows the
-running deployment. See [provider resolution](configuration.md#provider-resolution).
+An ordinary restart resolves the next-start selection; `restart --provider
+NAME` replaces the running deployment without changing selection. See
+[provider resolution](configuration.md#provider-resolution).
 
 ## Results and automation
 

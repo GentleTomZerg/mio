@@ -29,10 +29,10 @@ with the recorded applied value and preserve external changes with a warning.
 Active-service resolver behavior remains a smoke test for an isolated runtime
 host.
 
-Controller port or secret changes include a 204 reload response but are not
-applied live and require a restart; provider URL changes with an existing
-cache need a refresh; TUN requires privilege and live verification. A 204
-response alone is never proof of application.
+Mio v1 has no live reload command. The phase 0 evidence shows why: a 204
+controller response can silently not apply controller, TUN or cached provider
+URL changes, so every applied rebuild replaces the owned process. Provider
+URL changes with an existing cache still need a refresh.
 
 Provider URLs may require a manual activation on the provider's official
 website before they serve useful data. Activation-gate failures (for example
@@ -44,7 +44,8 @@ activates the subscription. See the observed behavior in
 If upstream strips required fields, stop the affected activation and document
 the limitation. Revisit the decision before introducing another downloader.
 If no verified bootstrap method works, report cold-start support as blocked.
-Never promote an unverified reload combination to supported status.
+Keep the reload evidence recorded for any future live-apply design; v1 does
+not use it.
 
 ## Incremental implementation
 
@@ -61,7 +62,7 @@ Run shell tests separately while the nested engine module exists.
 | 4. State | Generations, locking, pending operations and DNS records | Use temporary directories and independent processes for lock contention. Inject crashes around each durable write. |
 | 5. Subscriptions | Cache access and verified isolated bootstrap | Test missing, stale, unreadable and malformed input, custom headers, timeouts and preservation of an active deployment. |
 | 6. Runtime | Owned process, controller, privilege and DNS adapters | Exercise the real binary on both OSes. Verify no foreign process is stopped, original DNS survives restart and external DNS changes are preserved. |
-| 7. Workflows | Health checks, switching, reload, rollback and recovery | Fake adapters fail each step including rollback. Verify deadline, warning-only success, idempotence, selected versus deployed provider and recovery after interrupted stop. |
+| 7. Workflows | Health checks, switching, restart, rollback and recovery | Fake adapters fail each step including rollback. Verify deadline, warning-only success, idempotence, selected versus deployed provider and recovery after interrupted stop. |
 | 8. Release | Examples, Makefile, installation, docs and cutover | Complete the machine checklist below. Retire the old engine, shell helpers and obsolete tests only after replacement coverage passes. |
 
 Use [architecture](architecture.md) for package boundaries. Port behavioral
@@ -126,7 +127,7 @@ is on PATH. Keep the installed binary distinct from the old local helper.
       binary, selected config directory and upstream home. Run `mio doctor`.
 - [ ] Switch while stopped, start, inspect status and provider current.
       Confirm forwarding through an intended proxy route and controller access.
-- [ ] Test a temporary provider, reload, switch, restart and repeated stop.
+- [ ] Test a temporary provider, switch, restart and repeated stop.
       Verify persistent selection and exact DNS restoration. Confirm a failed
       preparation leaves the current working instance untouched.
 - [ ] Test isolated recovery and confirm no unexpected pending records or
