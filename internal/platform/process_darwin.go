@@ -5,6 +5,7 @@ package platform
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -69,7 +70,9 @@ func Inspect(pid int) (ProcessIdentity, error) {
 }
 
 func psField(pid, field string) (string, error) {
-	out, err := exec.Command("ps", "-p", pid, "-o", field).Output()
+	cmd := exec.Command("ps", "-p", pid, "-o", field)
+	cmd.Env = psEnv()
+	out, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && len(out) == 0 {
@@ -78,4 +81,14 @@ func psField(pid, field string) (string, error) {
 		return "", fmt.Errorf("inspect pid %s: %w", pid, err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+func psEnv() []string {
+	env := []string{"LC_ALL=C", "LANG=C"}
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "PATH=") || strings.HasPrefix(entry, "HOME=") || strings.HasPrefix(entry, "TMPDIR=") {
+			env = append(env, entry)
+		}
+	}
+	return env
 }

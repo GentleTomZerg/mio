@@ -192,6 +192,7 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 		Previous:          req.Previous.Generation,
 		PreviousProvider:  req.Previous.Provider,
 		PreviousSelection: req.Previous.Selection,
+		PreviousDNSOwned:  previousDNSExists,
 		Candidate:         cand.generation,
 		CandidateProvider: req.Provider.Name,
 		IntendedSelection: req.IntendedSelection,
@@ -324,12 +325,21 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, nil, "activation", cause)
 		}
 		stopErr := a.stopCandidate(inst)
-		clearPending()
 		dnsWarnings, dnsErr := a.reconcileStartDNS(verificationResult{})
+		preserve := stopErr != nil || dnsErr != nil
+		if preserve {
+			cleanupCandidate = false
+		} else {
+			clearPending()
+		}
 		if usesOperationFailureReport(req) {
 			cause = activationFailure(req, "activation", cause, stoppedFailureRecovery(req))
 		}
-		return activationResult{}, finishStartEarlyFailure(cause, dnsWarnings, dnsErr, stopErr)
+		result := finishStartEarlyFailure(cause, dnsWarnings, dnsErr, stopErr)
+		if preserve {
+			result = fmt.Errorf("%w; recovery evidence retained; run 'mio doctor' then 'mio recover'", result)
+		}
+		return activationResult{}, result
 	}
 
 	verification := a.verifyCandidate(ctx, cand, inst)
@@ -339,22 +349,33 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, &verification, "activation", verification.failure)
 		}
 		stopErr := a.stopCandidate(inst)
-		clearPending()
 		dnsWarnings, restoreErr := a.reconcileStartDNS(verification)
+		preserve := stopErr != nil || restoreErr != nil
+		if preserve {
+			cleanupCandidate = false
+		} else {
+			clearPending()
+		}
 		primary := verification.failure
 		if usesOperationFailureReport(req) {
 			primary = activationFailure(req, "activation", primary, stoppedFailureRecovery(req))
 		}
 		if restoreErr != nil {
-			return activationResult{}, fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
+			primary = fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
 		}
 		if len(dnsWarnings) > 0 {
 			primary = fmt.Errorf("%w; %s", primary, strings.Join(dnsWarnings, "; "))
 		}
 		if stopErr != nil {
-			return activationResult{}, fmt.Errorf("%w; cleanup failed: %v", primary, stopErr)
+			primary = combineErrors(primary, stopErr)
+		}
+		if preserve {
+			primary = fmt.Errorf("%w; recovery evidence retained; run 'mio doctor' then 'mio recover'", primary)
 		}
 		if usesOperationFailureReport(req) {
+			return activationResult{}, primary
+		}
+		if preserve {
 			return activationResult{}, primary
 		}
 		return activationResult{}, fmt.Errorf("%w; candidate stopped, previous deployment unchanged", primary)
@@ -368,19 +389,28 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, &verification, "commit", cause)
 		}
 		stopErr := a.stopCandidate(inst)
-		clearPending()
 		dnsWarnings, restoreErr := a.reconcileStartDNS(verification)
+		preserve := stopErr != nil || restoreErr != nil
+		if preserve {
+			cleanupCandidate = false
+		} else {
+			clearPending()
+		}
 		primary := cause
 		if usesOperationFailureReport(req) {
 			primary = activationFailure(req, "commit", cause, stoppedFailureRecovery(req))
 		}
 		if restoreErr != nil {
-			return activationResult{}, fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
+			primary = fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
 		}
 		if len(dnsWarnings) > 0 {
 			primary = fmt.Errorf("%w; %s", primary, strings.Join(dnsWarnings, "; "))
 		}
-		return activationResult{}, combineErrors(primary, stopErr)
+		primary = combineErrors(primary, stopErr)
+		if preserve {
+			primary = fmt.Errorf("%w; recovery evidence retained; run 'mio doctor' then 'mio recover'", primary)
+		}
+		return activationResult{}, primary
 	}
 
 	newRecord := buildCommittedRecord(req, cand.generation, &inst)
@@ -391,17 +421,26 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, &verification, "commit", cause)
 		}
 		stopErr := a.stopCandidate(inst)
-		clearPending()
 		dnsWarnings, restoreErr := a.reconcileStartDNS(verification)
+		preserve := stopErr != nil || restoreErr != nil
+		if preserve {
+			cleanupCandidate = false
+		} else {
+			clearPending()
+		}
 		primary := cause
 		if usesOperationFailureReport(req) {
 			primary = activationFailure(req, "commit", cause, stoppedFailureRecovery(req))
 		}
 		primary = appendDNSWarnings(primary, dnsWarnings)
 		if restoreErr != nil {
-			return activationResult{}, fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
+			primary = fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
 		}
-		return activationResult{}, combineErrors(primary, stopErr)
+		primary = combineErrors(primary, stopErr)
+		if preserve {
+			primary = fmt.Errorf("%w; recovery evidence retained; run 'mio doctor' then 'mio recover'", primary)
+		}
+		return activationResult{}, primary
 	}
 	cleanupCandidate = false
 	if err := a.clearPendingState(); err != nil {

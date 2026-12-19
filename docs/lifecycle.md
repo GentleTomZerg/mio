@@ -178,8 +178,11 @@ Example durable intent recorded before activating a switch.
   "phase": "activating",
   "was_running": true,
   "previous": "0000042",
+  "previous_provider": "work",
   "previous_selection": "work",
+  "previous_dns_owned": true,
   "candidate": "0000043",
+  "candidate_provider": "travel",
   "intended_selection": "travel"
 }
 ```

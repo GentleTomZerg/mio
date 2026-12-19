@@ -46,6 +46,7 @@ type Pending struct {
 	Previous          string    `json:"previous,omitempty"`
 	PreviousProvider  string    `json:"previous_provider,omitempty"`
 	PreviousSelection string    `json:"previous_selection,omitempty"`
+	PreviousDNSOwned  bool      `json:"previous_dns_owned,omitempty"`
 	Candidate         string    `json:"candidate,omitempty"`
 	CandidateProvider string    `json:"candidate_provider,omitempty"`
 	IntendedSelection string    `json:"intended_selection,omitempty"`

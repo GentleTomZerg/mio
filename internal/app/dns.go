@@ -89,7 +89,7 @@ func (a *App) applyManagedDNS(ctx context.Context) (warnings []string, ownership
 			record.Original = stateDNSValue(current)
 		}
 		record.Applied = stateDNSValue(desired)
-		if err := state.SaveDNS(a.Paths.StateDir, record); err != nil {
+		if err := a.saveDNS(record); err != nil {
 			return warnings, false, err
 		}
 		if current.Equal(desired) {
@@ -114,7 +114,7 @@ func (a *App) applyManagedDNS(ctx context.Context) (warnings []string, ownership
 		Original: stateDNSValue(current),
 		Applied:  stateDNSValue(desired),
 	}
-	if err := state.SaveDNS(a.Paths.StateDir, record); err != nil {
+	if err := a.saveDNS(record); err != nil {
 		return warnings, false, err
 	}
 	ownershipChanged = true
@@ -179,17 +179,17 @@ func (a *App) reconcileDNSRecord(ctx context.Context, record state.DNSRecord) ([
 		if !restored.Equal(original) {
 			return nil, fmt.Errorf("restored DNS verification failed for service %q: got %s, want %s; ownership evidence retained", record.Service, restored, original)
 		}
-		if err := state.ClearDNS(a.Paths.StateDir); err != nil {
+		if err := a.clearDNS(); err != nil {
 			return nil, err
 		}
 		return nil, nil
 	case current.Equal(original):
-		if err := state.ClearDNS(a.Paths.StateDir); err != nil {
+		if err := a.clearDNS(); err != nil {
 			return nil, err
 		}
 		return nil, nil
 	default:
-		if err := state.ClearDNS(a.Paths.StateDir); err != nil {
+		if err := a.clearDNS(); err != nil {
 			return nil, err
 		}
 		warning := fmt.Sprintf("DNS for service %q was changed externally; preserved current setting (%s)", record.Service, current)

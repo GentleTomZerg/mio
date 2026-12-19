@@ -41,16 +41,13 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 	}
 	defer lock.Release()
 
+	if _, err := a.reconcilePendingLocked(ctx); err != nil {
+		return StartResult{}, err
+	}
+
 	record, err := state.Load(a.Paths.StateDir)
 	if err != nil {
 		return StartResult{}, err
-	}
-	pending, pendingExists, err := state.LoadPending(a.Paths.StateDir)
-	if err != nil {
-		return StartResult{}, err
-	}
-	if pendingExists {
-		return StartResult{}, fmt.Errorf("unresolved pending operation %q requires recovery", pending.Operation)
 	}
 
 	if record.Instance != nil {

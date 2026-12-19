@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
 	"time"
 
 	"github.com/GentleTomZerg/mio/internal/mihomo"
@@ -43,11 +42,11 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 	}
 	defer lock.Release()
 
-	record, err := state.Load(a.Paths.StateDir)
-	if err != nil {
+	if _, err := a.reconcilePendingLocked(ctx); err != nil {
 		return StopResult{}, err
 	}
-	pending, pendingExists, err := state.LoadPending(a.Paths.StateDir)
+
+	record, err := state.Load(a.Paths.StateDir)
 	if err != nil {
 		return StopResult{}, err
 	}
@@ -57,31 +56,12 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 		result.Generation = record.Deployment.Generation
 	}
 
-	type candidate struct {
-		inst mihomo.Instance
-		pid  int
-	}
-	byPID := make(map[int]candidate)
-	if record.Instance != nil {
-		inst := instanceFromState(record.Instance)
-		byPID[inst.PID] = candidate{inst: inst, pid: inst.PID}
-	}
-	if pendingExists && pending.Instance != nil {
-		inst := instanceFromState(pending.Instance)
-		if _, exists := byPID[inst.PID]; !exists {
-			byPID[inst.PID] = candidate{inst: inst, pid: inst.PID}
-		}
-	}
-	candidates := make([]candidate, 0, len(byPID))
-	for _, c := range byPID {
-		candidates = append(candidates, c)
-	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].pid < candidates[j].pid })
-
 	stoppedAny := false
 	var processErr error
-	for _, candidate := range candidates {
-		_, checkErr := a.Process.Check(candidate.inst)
+	pendingSaved := false
+	if record.Instance != nil {
+		inst := instanceFromState(record.Instance)
+		_, checkErr := a.Process.Check(inst)
 		switch {
 		case checkErr == nil:
 			stopPending := state.Pending{
@@ -92,51 +72,33 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 				Previous:          result.Generation,
 				PreviousProvider:  result.Provider,
 				PreviousSelection: record.SelectedProvider,
-				Instance:          instanceToState(candidate.inst),
+				Instance:          instanceToState(inst),
 			}
-			if err := state.SavePending(a.Paths.StateDir, stopPending); err != nil {
-				processErr = err
-				break
+			if err := a.savePending(stopPending); err != nil {
+				return result, fmt.Errorf("persist stop intent: %w", err)
 			}
-			pendingExists = true
+			pendingSaved = true
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			stopErr := a.Process.Stop(stopCtx, candidate.inst)
+			stopErr := a.Process.Stop(stopCtx, inst)
 			cancel()
-			if stopErr != nil {
-				processErr = fmt.Errorf("stop owned process %d: %w", candidate.inst.PID, stopErr)
-				break
+			if stopErr != nil && !errors.Is(stopErr, mihomo.ErrProcessExited) {
+				processErr = fmt.Errorf("stop owned process %d: %w; recovery evidence retained; run 'mio doctor' then 'mio recover'", inst.PID, stopErr)
+			} else {
+				stoppedAny = true
 			}
-			stoppedAny = true
 		case errors.Is(checkErr, mihomo.ErrProcessExited):
 			// Stale evidence is reconciled below.
 		case errors.Is(checkErr, mihomo.ErrIdentityMismatch):
-			processErr = fmt.Errorf("process conflict: recorded pid %d does not match owned instance identity; refusing to signal foreign process", candidate.inst.PID)
+			processErr = fmt.Errorf("process conflict: recorded pid %d does not match owned instance identity; refusing to signal foreign process", inst.PID)
 		default:
 			processErr = fmt.Errorf("inspect recorded instance: %w", checkErr)
-		}
-		if processErr != nil {
-			break
 		}
 	}
 
 	if processErr == nil && record.Instance != nil {
 		record.Instance = nil
-		if err := state.Save(a.Paths.StateDir, record); err != nil {
-			processErr = fmt.Errorf("reconcile state after stop: %w", err)
-		}
-	}
-	if processErr == nil && pendingExists {
-		referenced := make(map[string]struct{})
-		if record.Deployment != nil && record.Deployment.Generation != "" {
-			referenced[record.Deployment.Generation] = struct{}{}
-		}
-		if record.PreviousGeneration != "" {
-			referenced[record.PreviousGeneration] = struct{}{}
-		}
-		if pending.Candidate != "" {
-			if _, ok := referenced[pending.Candidate]; !ok {
-				_ = state.RemoveGeneration(a.Paths.StateDir, pending.Candidate)
-			}
+		if err := a.saveState(record); err != nil {
+			processErr = fmt.Errorf("reconcile state after stop: %w; recovery evidence retained; run 'mio doctor' then 'mio recover'", err)
 		}
 	}
 
@@ -144,9 +106,9 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 	dnsWarnings, dnsErr := a.reconcileRecordedDNS(cleanupCtx)
 	cancel()
 	result.Warnings = append(result.Warnings, dnsWarnings...)
-	if processErr == nil && dnsErr == nil && (pendingExists || stoppedAny) {
-		if err := state.ClearPending(a.Paths.StateDir); err != nil {
-			processErr = fmt.Errorf("clear pending state after stop: %w", err)
+	if processErr == nil && dnsErr == nil && pendingSaved {
+		if err := a.clearPendingState(); err != nil {
+			processErr = fmt.Errorf("clear pending state after stop: %w; recovery evidence retained; run 'mio doctor' then 'mio recover'", err)
 		}
 	}
 	if processErr != nil && dnsErr != nil {

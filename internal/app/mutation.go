@@ -29,13 +29,6 @@ func (a *App) prepareMutationTarget(explicit string) (mutationTarget, error) {
 	if err != nil {
 		return mutationTarget{}, err
 	}
-	pending, pendingExists, err := state.LoadPending(a.Paths.StateDir)
-	if err != nil {
-		return mutationTarget{}, err
-	}
-	if pendingExists {
-		return mutationTarget{}, fmt.Errorf("unresolved pending operation %q requires recovery", pending.Operation)
-	}
 
 	resolution, err := config.ResolveProvider(config.ResolveInput{
 		Catalog:     a.Catalog,

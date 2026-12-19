@@ -36,6 +36,10 @@ func (a *App) RestartDetailed(ctx context.Context, opts StartOptions) (RestartRe
 	}
 	defer lock.Release()
 
+	if _, err := a.reconcilePendingLocked(ctx); err != nil {
+		return RestartResult{}, err
+	}
+
 	target, err := a.prepareMutationTarget(opts.Provider)
 	if err != nil {
 		return RestartResult{}, err

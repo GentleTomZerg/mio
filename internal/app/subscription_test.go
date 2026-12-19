@@ -35,7 +35,9 @@ type stubProcess struct {
 	launchHook    func(context.Context, string) (mihomo.Instance, error)
 	checkHook     func(mihomo.Instance) (platform.ProcessIdentity, error)
 	stopHook      func(context.Context, mihomo.Instance) error
+	locateHook    func(context.Context, string) ([]mihomo.Instance, error)
 	launchedPaths []string
+	launched      map[string]mihomo.Instance
 	stopped       []mihomo.Instance
 }
 
@@ -50,16 +52,26 @@ func (p *stubProcess) Validate(ctx context.Context, runtimePath string) error {
 func (p *stubProcess) Launch(ctx context.Context, runtimePath string) (mihomo.Instance, error) {
 	p.launchCalls++
 	p.launchedPaths = append(p.launchedPaths, runtimePath)
-	if p.launchHook != nil {
-		return p.launchHook(ctx, runtimePath)
+	var inst mihomo.Instance
+	var err error
+	switch {
+	case p.launchHook != nil:
+		inst, err = p.launchHook(ctx, runtimePath)
+	case p.launchErr != nil:
+		err = p.launchErr
+	default:
+		if p.inst.PID == 0 {
+			p.inst = mihomo.Instance{PID: 43210, StartedAt: time.Unix(1700000000, 0).UTC(), StartToken: "token", Executable: "/stub/mihomo", Arguments: []string{"-f", "runtime.yaml"}, UID: os.Getuid()}
+		}
+		inst = p.inst
 	}
-	if p.launchErr != nil {
-		return mihomo.Instance{}, p.launchErr
+	if err == nil {
+		if p.launched == nil {
+			p.launched = make(map[string]mihomo.Instance)
+		}
+		p.launched[runtimePath] = inst
 	}
-	if p.inst.PID == 0 {
-		p.inst = mihomo.Instance{PID: 43210, StartedAt: time.Unix(1700000000, 0).UTC(), StartToken: "token", Executable: "/stub/mihomo", Arguments: []string{"-f", "runtime.yaml"}, UID: os.Getuid()}
-	}
-	return p.inst, nil
+	return inst, err
 }
 
 func (p *stubProcess) Check(inst mihomo.Instance) (platform.ProcessIdentity, error) {
@@ -86,6 +98,16 @@ func (p *stubProcess) Stop(ctx context.Context, inst mihomo.Instance) error {
 		return p.stopHook(ctx, inst)
 	}
 	return p.stopErr
+}
+
+func (p *stubProcess) Locate(_ context.Context, runtimePath string) ([]mihomo.Instance, error) {
+	if p.locateHook != nil {
+		return p.locateHook(context.Background(), runtimePath)
+	}
+	if inst, ok := p.launched[runtimePath]; ok {
+		return []mihomo.Instance{inst}, nil
+	}
+	return nil, nil
 }
 
 type stubSubscriptions struct {

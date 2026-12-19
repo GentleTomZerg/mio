@@ -51,11 +51,13 @@ type App struct {
 	Now           func() time.Time
 	HealthCheck   func(context.Context, health.Target) health.Result
 
-	// persistState, persistPending and discardPending are optional seams used
-	// by tests to fail durable state writes and cleanup.
+	// persistState, persistPending, discardPending, persistDNS and discardDNS
+	// are optional seams used by tests to fail or crash around durable writes.
 	persistState   func(stateDir string, record state.Record) error
 	persistPending func(stateDir string, pending state.Pending) error
 	discardPending func(stateDir string) error
+	persistDNS     func(stateDir string, record state.DNSRecord) error
+	discardDNS     func(stateDir string) error
 }
 
 // New constructs an App with concrete adapters.
@@ -102,6 +104,20 @@ func (a *App) clearPendingState() error {
 		return a.discardPending(a.Paths.StateDir)
 	}
 	return state.ClearPending(a.Paths.StateDir)
+}
+
+func (a *App) saveDNS(record state.DNSRecord) error {
+	if a.persistDNS != nil {
+		return a.persistDNS(a.Paths.StateDir, record)
+	}
+	return state.SaveDNS(a.Paths.StateDir, record)
+}
+
+func (a *App) clearDNS() error {
+	if a.discardDNS != nil {
+		return a.discardDNS(a.Paths.StateDir)
+	}
+	return state.ClearDNS(a.Paths.StateDir)
 }
 
 func (a *App) now() time.Time {

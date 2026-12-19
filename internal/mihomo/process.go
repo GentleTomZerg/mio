@@ -167,6 +167,58 @@ func (p *Process) Check(inst Instance) (platform.ProcessIdentity, error) {
 	return inst.Verify()
 }
 
+// Locate finds live owned mihomo processes launched with runtimePath. It is
+// used to reconcile an interrupted launch whose identity was not yet persisted.
+func (p *Process) Locate(ctx context.Context, runtimePath string) ([]Instance, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if runtimePath == "" {
+		return nil, fmt.Errorf("locate mihomo process: runtime path is empty")
+	}
+	binary, err := p.ResolveBinary()
+	if err != nil {
+		return nil, err
+	}
+	identities, err := platform.List()
+	if err != nil {
+		return nil, err
+	}
+	wantPath := filepath.Clean(runtimePath)
+	wantHome := ""
+	if p.Home != "" {
+		wantHome = filepath.Clean(p.Home)
+	}
+	matches := make([]Instance, 0, 1)
+	for _, identity := range identities {
+		if identity.UID != os.Getuid() {
+			continue
+		}
+		if !sameExecutable(binary, identity.Executable) {
+			continue
+		}
+		if filepath.Clean(argValue(identity.Arguments, "-f")) != wantPath {
+			continue
+		}
+		if wantHome != "" && filepath.Clean(argValue(identity.Arguments, "-d")) != wantHome {
+			continue
+		}
+		matches = append(matches, FromIdentity(identity))
+	}
+	return matches, nil
+}
+
+func argValue(arguments []string, flag string) string {
+	for i := 0; i+1 < len(arguments); i++ {
+		if arguments[i] == flag {
+			return arguments[i+1]
+		}
+	}
+	return ""
+}
+
 // Stop signals only the verified owned instance, waits for exit, and escalates
 // to SIGKILL after a bounded wait. Already-exited or reused PIDs succeed.
 func (p *Process) Stop(ctx context.Context, inst Instance) error {
