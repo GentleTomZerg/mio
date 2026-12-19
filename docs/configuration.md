@@ -22,7 +22,16 @@ Mio reads three files. Only init seeds them. A switch never edits YAML.
 
 - **base.yaml** holds native ports, groups, rules, TUN, DNS and local hosts.
   Start from the [publishable base](../config/base.yaml). Keep
-  `proxy-providers: {}` and groups that can use the selected provider.
+  `proxy-providers: {}` and groups that can use the selected provider. When
+  the effective runtime has `tun.enable: true`, start, restart, switch and
+  stop authenticate through sudo to launch or signal mihomo; disable TUN in
+  `base.yaml` to run the runtime unprivileged. There is no separate privilege
+  preference.
+- **Upstream home** stays shared and user-owned. Mio pre-creates writable
+  directories such as `proxy_providers/` before a privileged launch; root
+  mihomo may still create root-owned readable files inside them. Run
+  `mio doctor` if legacy root-owned directories block writes, then repair them
+  once with `sudo chown -R <user>:<group> <path>`.
 - **providers.yaml** holds private native definitions and explicit import rules.
   Keep it outside Git. Protect it and generated runtimes with owner-only access.
 - **mio.yaml** optionally supplies preferences. Omit settings to use defaults.

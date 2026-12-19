@@ -195,9 +195,16 @@ func (a *App) liveDeploymentChecks(ctx context.Context, record state.Record, ins
 	if err != nil {
 		return nil, false, fmt.Errorf("derive deployed endpoints: %w", err)
 	}
+	requirements, err := config.DeriveRequirements(runtimeData)
+	if err != nil {
+		return nil, false, fmt.Errorf("derive deployed requirements: %w", err)
+	}
 	target := a.healthTarget(ctx, endpoints, record.Deployment.Provider, inst, timeout)
 	result := a.runHealth(ctx, target)
 	checks := append([]health.CheckResult{}, result.Checks...)
+	if requirements.TUN {
+		checks = append(checks, a.tunCheck(ctx, requirements))
+	}
 	running := true
 	if len(checks) > 0 && checks[0].Name == "process" && checks[0].Status == health.StatusFail {
 		running = false

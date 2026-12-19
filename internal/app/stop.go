@@ -64,6 +64,11 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 		_, checkErr := a.Process.Check(inst)
 		switch {
 		case checkErr == nil:
+			if inst.UID == 0 && os.Geteuid() != 0 {
+				if err := a.Process.Authenticate(ctx); err != nil {
+					return result, fmt.Errorf("authenticate elevation to stop owned process %d: %w", inst.PID, err)
+				}
+			}
 			stopPending := state.Pending{
 				Version:           state.Version,
 				Operation:         "stop",

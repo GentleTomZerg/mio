@@ -145,6 +145,13 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 			health.CheckResult{Name: "proxy", Status: health.StatusInfo, Detail: "not checked (not running)"},
 			health.CheckResult{Name: "dashboard", Status: health.StatusInfo, Detail: "not checked (not running)"},
 		)
+		if record.Deployment != nil && record.Deployment.Generation != "" {
+			if runtimeData, readErr := state.ReadRuntime(a.Paths.StateDir, record.Deployment.Generation); readErr == nil {
+				if requirements, reqErr := config.DeriveRequirements(runtimeData); reqErr == nil && requirements.TUN {
+					checks = append(checks, health.CheckResult{Name: "tun", Status: health.StatusInfo, Detail: "not checked (not running)"})
+				}
+			}
+		}
 	}
 
 	providerName := status.DeployedProvider

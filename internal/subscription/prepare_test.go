@@ -41,7 +41,7 @@ func (f *fakeProcess) Validate(ctx context.Context, runtimePath string) error {
 	return nil
 }
 
-func (f *fakeProcess) Launch(ctx context.Context, runtimePath string) (mihomo.Instance, error) {
+func (f *fakeProcess) Launch(ctx context.Context, runtimePath string, _ mihomo.LaunchOptions) (mihomo.Instance, error) {
 	f.mu.Lock()
 	f.launchCall++
 	f.mu.Unlock()

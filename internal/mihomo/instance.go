@@ -16,6 +16,12 @@ var ErrProcessExited = errors.New("owned process exited")
 // ErrIdentityMismatch reports that the PID does not match stored identity.
 var ErrIdentityMismatch = errors.New("process identity mismatch")
 
+var (
+	inspectProcess = platform.Inspect
+	listProcesses  = platform.List
+	descendantPIDs = platform.DescendantPIDs
+)
+
 // Instance is the captured identity of a launched mihomo process.
 type Instance struct {
 	PID        int
@@ -40,7 +46,7 @@ func FromIdentity(identity platform.ProcessIdentity) Instance {
 
 // Verify rechecks the live process against all stored identity evidence.
 func (i Instance) Verify() (platform.ProcessIdentity, error) {
-	current, err := platform.Inspect(i.PID)
+	current, err := inspectProcess(i.PID)
 	if err != nil {
 		if errors.Is(err, platform.ErrProcessNotFound) {
 			return current, fmt.Errorf("%w: pid %d", ErrProcessExited, i.PID)

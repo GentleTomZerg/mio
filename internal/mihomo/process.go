@@ -14,16 +14,33 @@ import (
 	"github.com/GentleTomZerg/mio/internal/platform"
 )
 
+// LaunchOptions controls process privilege for one launch.
+type LaunchOptions struct {
+	Elevated bool
+}
+
 // Process validates, launches, checks, and stops the owned mihomo process.
 type Process struct {
-	Binary  string
-	Home    string
-	LogsDir string
+	Binary    string
+	Home      string
+	LogsDir   string
+	Elevation platform.Elevation
 }
 
 // NewProcess constructs the concrete process adapter.
 func NewProcess(binary, home, logsDir string) *Process {
-	return &Process{Binary: binary, Home: home, LogsDir: logsDir}
+	return &Process{Binary: binary, Home: home, LogsDir: logsDir, Elevation: platform.NewSudo()}
+}
+
+// Authenticate ensures privileged operations can run when elevation is needed.
+func (p *Process) Authenticate(ctx context.Context) error {
+	if os.Geteuid() == 0 {
+		return nil
+	}
+	if p.Elevation == nil {
+		return fmt.Errorf("%w: no privilege adapter configured", platform.ErrElevationUnavailable)
+	}
+	return p.Elevation.Authenticate(ctx)
 }
 
 // ResolveBinary resolves the configured executable to an absolute path.
@@ -92,7 +109,7 @@ func (p *Process) Validate(ctx context.Context, runtimePath string) error {
 }
 
 // Launch starts mihomo detached from the CLI context and captures identity.
-func (p *Process) Launch(ctx context.Context, runtimePath string) (Instance, error) {
+func (p *Process) Launch(ctx context.Context, runtimePath string, opts LaunchOptions) (Instance, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -106,7 +123,16 @@ func (p *Process) Launch(ctx context.Context, runtimePath string) (Instance, err
 	if p.Home == "" {
 		return Instance{}, fmt.Errorf("mihomo home directory is not configured")
 	}
-	if err := ensurePrivateDir(p.Home); err != nil {
+	elevated := opts.Elevated && os.Geteuid() != 0
+	if elevated {
+		if err := p.Authenticate(ctx); err != nil {
+			return Instance{}, fmt.Errorf("authenticate elevation: %w", err)
+		}
+	}
+	if err := ensureUserOwnedDir(p.Home, "upstream home"); err != nil {
+		return Instance{}, fmt.Errorf("prepare mihomo home: %w", err)
+	}
+	if err := ensureUserOwnedDir(filepath.Join(p.Home, "proxy_providers"), "provider cache directory"); err != nil {
 		return Instance{}, fmt.Errorf("prepare mihomo home: %w", err)
 	}
 
@@ -139,12 +165,29 @@ func (p *Process) Launch(ctx context.Context, runtimePath string) (Instance, err
 		}
 	}
 
-	cmd := exec.Command(binary, "-d", p.Home, "-f", runtimePath)
+	var cmd *exec.Cmd
+	if elevated {
+		cmd, err = p.Elevation.Command(binary, "-d", p.Home, "-f", runtimePath)
+		if err != nil {
+			_ = stdin.Close()
+			_ = output.Close()
+			return Instance{}, fmt.Errorf("prepare elevated mihomo launch: %w", err)
+		}
+	} else {
+		cmd = exec.Command(binary, "-d", p.Home, "-f", runtimePath)
+	}
 	cmd.Stdin = stdin
 	cmd.Stdout = output
 	cmd.Stderr = output
 	cmd.Dir = p.Home
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if elevated {
+		// Keep the controlling terminal and parent PID so sudo reuses the
+		// credential timestamp from Authenticate, while a separate process
+		// group keeps terminal signals away from the child.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	} else {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = output.Close()
@@ -154,18 +197,75 @@ func (p *Process) Launch(ctx context.Context, runtimePath string) (Instance, err
 	_ = output.Close()
 
 	pid := cmd.Process.Pid
-	go func() {
-		_ = cmd.Wait()
-	}()
-
-	identity, err := platform.Inspect(pid)
-	if err != nil {
-		if !errors.Is(err, platform.ErrProcessNotFound) {
-			_ = platform.Terminate(pid)
+	if !elevated {
+		go func() {
+			_ = cmd.Wait()
+		}()
+		identity, err := inspectProcess(pid)
+		if err != nil {
+			if !errors.Is(err, platform.ErrProcessNotFound) {
+				_ = platform.Terminate(pid)
+			}
+			return Instance{}, fmt.Errorf("inspect launched mihomo pid %d: %w", pid, err)
 		}
-		return Instance{}, fmt.Errorf("inspect launched mihomo pid %d: %w", pid, err)
+		return FromIdentity(identity), nil
+	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+	identity, err := p.waitElevatedIdentity(ctx, pid, binary, runtimePath, waitCh)
+	if err != nil {
+		return Instance{}, err
 	}
 	return FromIdentity(identity), nil
+}
+
+func (p *Process) waitElevatedIdentity(ctx context.Context, launcherPID int, binary, runtimePath string, waitCh <-chan error) (platform.ProcessIdentity, error) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		select {
+		case err := <-waitCh:
+			if err != nil {
+				return platform.ProcessIdentity{}, fmt.Errorf("launch mihomo with sudo: %w", err)
+			}
+			return platform.ProcessIdentity{}, fmt.Errorf("elevated launcher exited before mihomo started")
+		default:
+		}
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return platform.ProcessIdentity{}, fmt.Errorf("launch mihomo with sudo: %w", err)
+			}
+		}
+		candidates := []int{launcherPID}
+		if descendants, err := descendantPIDs(launcherPID); err == nil {
+			candidates = append(candidates, descendants...)
+		}
+		for _, candidate := range candidates {
+			identity, err := inspectProcess(candidate)
+			if err != nil {
+				continue
+			}
+			if identity.UID != 0 {
+				continue
+			}
+			if !sameExecutable(binary, identity.Executable) {
+				continue
+			}
+			if filepath.Clean(argValue(identity.Arguments, "-f")) != filepath.Clean(runtimePath) {
+				continue
+			}
+			if filepath.Clean(argValue(identity.Arguments, "-d")) != filepath.Clean(p.Home) {
+				continue
+			}
+			return identity, nil
+		}
+		if time.Now().After(deadline) {
+			return platform.ProcessIdentity{}, fmt.Errorf("timed out waiting for elevated mihomo process to start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // Check verifies that inst still identifies the live owned process.
@@ -188,7 +288,7 @@ func (p *Process) Locate(ctx context.Context, runtimePath string) ([]Instance, e
 	if err != nil {
 		return nil, err
 	}
-	identities, err := platform.List()
+	identities, err := listProcesses()
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +299,7 @@ func (p *Process) Locate(ctx context.Context, runtimePath string) ([]Instance, e
 	}
 	matches := make([]Instance, 0, 1)
 	for _, identity := range identities {
-		if identity.UID != os.Getuid() {
+		if identity.UID != os.Getuid() && identity.UID != 0 {
 			continue
 		}
 		if !sameExecutable(binary, identity.Executable) {
@@ -237,7 +337,7 @@ func (p *Process) Stop(ctx context.Context, inst Instance) error {
 		}
 		return err
 	}
-	if err := platform.Terminate(inst.PID); err != nil {
+	if err := p.signal(ctx, inst, syscall.SIGTERM); err != nil {
 		if errors.Is(err, platform.ErrProcessNotFound) {
 			return nil
 		}
@@ -266,7 +366,7 @@ func (p *Process) Stop(ctx context.Context, inst Instance) error {
 		return nil
 	}
 
-	if err := platform.Kill(inst.PID); err != nil {
+	if err := p.signal(ctx, inst, syscall.SIGKILL); err != nil {
 		if errors.Is(err, platform.ErrProcessNotFound) {
 			return nil
 		}
@@ -287,6 +387,19 @@ func (p *Process) Stop(ctx context.Context, inst Instance) error {
 		return nil
 	}
 	return fmt.Errorf("owned process %d did not exit after SIGKILL", inst.PID)
+}
+
+func (p *Process) signal(ctx context.Context, inst Instance, sig syscall.Signal) error {
+	if inst.UID == 0 && os.Geteuid() != 0 {
+		if p.Elevation == nil {
+			return fmt.Errorf("%w: no privilege adapter configured", platform.ErrElevationUnavailable)
+		}
+		return p.Elevation.Signal(ctx, inst.PID, sig)
+	}
+	if sig == syscall.SIGTERM {
+		return platform.Terminate(inst.PID)
+	}
+	return platform.Kill(inst.PID)
 }
 
 func processExitedOrReused(inst Instance) (bool, error) {
@@ -345,4 +458,27 @@ func ensurePrivateDir(path string) error {
 		return fmt.Errorf("%s is not a directory", path)
 	}
 	return os.Chmod(path, 0o700)
+}
+
+func ensureUserOwnedDir(path, label string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		if os.IsPermission(err) {
+			return fmt.Errorf("%s %s is not writable by the invoking user: run 'sudo chown -R %d:%d %s' once to repair root-owned legacy files", label, path, os.Getuid(), os.Getgid(), path)
+		}
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s %s is not a directory", label, path)
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && os.Geteuid() != 0 && int(stat.Uid) != os.Getuid() {
+		return fmt.Errorf("%s %s is owned by uid %d, not the invoking user %d: run 'sudo chown -R %d:%d %s' once to repair root-owned legacy files", label, path, stat.Uid, os.Getuid(), os.Getuid(), os.Getgid(), path)
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		return err
+	}
+	return nil
 }

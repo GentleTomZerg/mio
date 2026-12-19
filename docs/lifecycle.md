@@ -94,11 +94,34 @@ after waiting. A new generation always runs in a new process. A name match,
 controller response or PID alone is insufficient. Refuse to adopt an unrelated
 instance. Report conflicts without stopping it.
 
-Run mio as the invoking user. Request elevation only for operations requiring
-it, such as TUN launch, signaling a privileged child or macOS resolver changes.
-Complete preparation first. Authenticate before disrupting the old process.
-Use explicit executable paths and arguments. Keep user-owned state readable
-after privileged work. Wait for verified exit before reusing ports.
+Run mio as the invoking user. Mio inspects the effective runtime and requests
+elevation automatically when `tun.enable: true`; runtimes with TUN disabled
+launch and stop without sudo. Preparation, offline validation, subscription
+preparation, `status` and `doctor` remain unprivileged.
+
+Use the system sudo executable with explicit absolute paths and arguments.
+Try cached or NOPASSWD credentials (`sudo -n -v`) first, then authenticate on
+the invoking terminal (`sudo -v`). Never store passwords or edit sudoers; when
+no terminal is available and cached credentials fail, return an actionable
+error. Complete preparation and authenticate before disturbing a running
+deployment so a cancelled prompt leaves the previous instance serving. Keep
+state, generations, logs and DNS records user-owned; stop and recovery signal a
+verified root child through sudo.
+
+A privileged launch runs mihomo as UID 0 and records its verified identity.
+TUN readiness is critical: the latest startup log block must not report a TUN
+startup error, and when logging is inconclusive an active matching interface
+is required. Failure to bring up TUN stops the candidate and follows normal
+rollback and recovery rules; `status` and `doctor` report it.
+
+Keep one shared, user-owned upstream home. Before launching, create directories
+mio needs to write (notably `proxy_providers`) as user-owned directories so an
+unprivileged cache replacement still works after privileged mihomo writes
+root-owned files inside them. `doctor` reports blocking ownership without
+repairing it; repair legacy root-owned directories once with an explicit
+`sudo chown -R` before relying on privileged launches.
+
+Wait for verified exit before reusing ports.
 
 ## Activation protocol
 
@@ -156,8 +179,12 @@ commit. Status itself never mutates the system.
 ## DNS ownership
 
 On macOS resolve the configured service or detect the primary active service.
-Persist its identity, original mode (automatic or explicit), ordered server
-list and intended applied value in dns.json before changing anything.
+Try `networksetup` unprivileged first; retry through sudo only when the command
+fails with an authorization error. Restoration follows the same path; if
+restoration fails, retain `dns.json` evidence.
+
+Persist the service identity, original mode (automatic or explicit), ordered
+server list and intended applied value in dns.json before changing anything.
 Retain the original snapshot across restarts and switches for the same service.
 If the service changes, reconcile the old record before managing another.
 Linux v1 makes no system DNS writes.

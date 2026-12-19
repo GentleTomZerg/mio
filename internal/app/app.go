@@ -17,7 +17,8 @@ import (
 // Process is the owned-process adapter used by app workflows.
 type Process interface {
 	Validate(ctx context.Context, runtimePath string) error
-	Launch(ctx context.Context, runtimePath string) (mihomo.Instance, error)
+	Authenticate(ctx context.Context) error
+	Launch(ctx context.Context, runtimePath string, opts mihomo.LaunchOptions) (mihomo.Instance, error)
 	Check(inst mihomo.Instance) (platform.ProcessIdentity, error)
 	Stop(ctx context.Context, inst mihomo.Instance) error
 }
@@ -50,6 +51,7 @@ type App struct {
 	DNS           DNSManager
 	Now           func() time.Time
 	HealthCheck   func(context.Context, health.Target) health.Result
+	TUNCheck      TUNCheckFunc
 
 	// persistState, persistPending, discardPending, persistDNS and discardDNS
 	// are optional seams used by tests to fail or crash around durable writes.

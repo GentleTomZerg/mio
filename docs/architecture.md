@@ -39,7 +39,7 @@ flowchart TD
 | `internal/mihomo` | Binary validation, direct process control, controller requests and capability checks. Return observations and classified errors. |
 | `internal/health` | Bounded readiness and proxy checks with structured results. App decides whether to roll back. |
 | `internal/state` | Lock, journal, DNS record, generation storage and atomic file replacement. Use real temporary directories in tests. |
-| `internal/platform` | OS-specific process identity, privilege and DNS primitives. Separate Darwin and Linux implementations by Go filename suffix. |
+| `internal/platform` | OS-specific process identity, privilege and DNS primitives. Build scoped sudo elevation, child discovery, signaling and TUN interface checks here; separate Darwin and Linux implementations by Go filename suffix. |
 
 Keep dependency arrows one-way. Concrete adapters satisfy interfaces implicitly.
 Keep domain data with its owner. For example, app can accept a

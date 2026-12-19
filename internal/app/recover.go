@@ -373,7 +373,7 @@ func (a *App) recoverReplacementPrevious(ctx context.Context, pending state.Pend
 		if err != nil {
 			return a.recoveryUnresolved(ctx, pending, fmt.Errorf("resolve previous generation %s: %w", prevGen, err))
 		}
-		inst, err := a.Process.Launch(cleanupCtx, runtimePath)
+		inst, err := a.launchRuntime(cleanupCtx, runtimePath)
 		if err != nil {
 			return a.recoveryUnresolved(ctx, pending, fmt.Errorf("reactivate previous provider %s (generation %s): launch failed: %w", prevProvider, prevGen, err))
 		}

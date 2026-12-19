@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/GentleTomZerg/mio/internal/config"
@@ -25,6 +26,7 @@ const (
 	DoctorConflicts   = "conflicts"
 	DoctorRecovery    = "recovery"
 	DoctorDNS         = "dns"
+	DoctorTUN         = "tun"
 )
 
 // DoctorCheck is one read-only diagnostic with a stable identifier.
@@ -73,6 +75,7 @@ func (a *App) Doctor(ctx context.Context, options ...DoctorOptions) DoctorReport
 		a.doctorConflicts(),
 		a.doctorRecovery(),
 		a.doctorDNS(ctx, fallback),
+		a.doctorTUN(ctx, fallback),
 	)
 	report := DoctorReport{
 		Checks:   checks,
@@ -227,12 +230,39 @@ func (a *App) doctorPermissions() DoctorCheck {
 			inspect(path.Label, path.Path, false, 0o600)
 		}
 	}
+	for _, target := range []struct {
+		label string
+		path  string
+	}{
+		{"upstream home", a.Preferences.Mihomo.Home},
+		{"provider cache directory", filepath.Join(a.Preferences.Mihomo.Home, "proxy_providers")},
+	} {
+		if target.path == "" || target.path == "proxy_providers" {
+			continue
+		}
+		info, err := os.Stat(target.path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			failures = append(failures, fmt.Sprintf("cannot inspect %s %s", target.label, target.path))
+			continue
+		}
+		present++
+		if !info.IsDir() {
+			failures = append(failures, fmt.Sprintf("%s %s is not a directory", target.label, target.path))
+			continue
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && os.Geteuid() != 0 && int(stat.Uid) != os.Getuid() {
+			failures = append(failures, fmt.Sprintf("%s %s is owned by uid %d, not the invoking user %d", target.label, target.path, stat.Uid, os.Getuid()))
+		}
+	}
 	if len(failures) > 0 {
 		return DoctorCheck{
 			Name:     DoctorPermissions,
 			Status:   health.StatusFail,
 			Detail:   strings.Join(failures, "; "),
-			Guidance: "Restore private permissions (0700 directories, 0600 files) with chmod, then run 'mio doctor' again.",
+			Guidance: "Restore private permissions (0700 directories, 0600 files) with chmod and repair root-owned upstream files once with 'sudo chown -R <user>:<group> <path>', then run 'mio doctor' again.",
 		}
 	}
 	if present == 0 {
@@ -680,6 +710,67 @@ func (a *App) doctorDNS(ctx context.Context, prefsFallback bool) DoctorCheck {
 			Detail:   fmt.Sprintf("DNS for service %q was changed externally; current value preserved", record.Service) + suffix,
 			Guidance: "Review the external change, then run 'mio stop' to reconcile retained DNS evidence (or 'mio recover' if a pending operation is reported).",
 		}
+	}
+}
+
+func (a *App) doctorTUN(ctx context.Context, prefsFallback bool) DoctorCheck {
+	suffix := ""
+	if prefsFallback {
+		suffix = " (using default preferences)"
+	}
+	record, err := state.Load(a.Paths.StateDir)
+	if err != nil {
+		return DoctorCheck{
+			Name:     DoctorTUN,
+			Status:   health.StatusFail,
+			Detail:   "committed state is unreadable: " + sanitizeDoctorError(err) + suffix,
+			Guidance: "Repair state permissions before checking TUN status.",
+		}
+	}
+	var requirements config.RuntimeRequirements
+	source := ""
+	haveRequirements := false
+	if record.Deployment != nil && record.Deployment.Generation != "" {
+		if data, readErr := state.ReadRuntime(a.Paths.StateDir, record.Deployment.Generation); readErr == nil {
+			if derived, deriveErr := config.DeriveRequirements(data); deriveErr == nil {
+				requirements = derived
+				source = "deployed runtime"
+				haveRequirements = true
+			}
+		}
+	}
+	if !haveRequirements {
+		basePath := filepath.Join(a.Paths.ConfigDir, "base.yaml")
+		if derived, loadErr := config.LoadRequirements(basePath); loadErr == nil {
+			requirements = derived
+			source = "base.yaml"
+			haveRequirements = true
+		}
+	}
+	if !haveRequirements {
+		return DoctorCheck{Name: DoctorTUN, Status: health.StatusInfo, Detail: "TUN requirements are not available yet" + suffix}
+	}
+	if !requirements.TUN {
+		return DoctorCheck{Name: DoctorTUN, Status: health.StatusInfo, Detail: "TUN is not enabled" + suffix}
+	}
+	if record.Instance != nil {
+		inst := instanceFromState(record.Instance)
+		if _, checkErr := a.Process.Check(inst); checkErr == nil {
+			if err := a.checkTUN(ctx, requirements); err != nil {
+				return DoctorCheck{
+					Name:     DoctorTUN,
+					Status:   health.StatusFail,
+					Detail:   "TUN is enabled but not active: " + sanitizeDoctorError(err) + suffix,
+					Guidance: "Inspect the runtime log and TUN privilege setup, then run 'mio restart' to restore TUN.",
+				}
+			}
+			return DoctorCheck{Name: DoctorTUN, Status: health.StatusPass, Detail: "TUN interface is active for deployed provider" + suffix}
+		}
+	}
+	return DoctorCheck{
+		Name:   DoctorTUN,
+		Status: health.StatusInfo,
+		Detail: fmt.Sprintf("TUN is enabled in %s; starting a deployment will require sudo elevation", source) + suffix,
 	}
 }
 

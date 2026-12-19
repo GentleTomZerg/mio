@@ -52,7 +52,7 @@ func (e *ActivationError) Error() string {
 
 type processAdapter interface {
 	Validate(context.Context, string) error
-	Launch(context.Context, string) (mihomo.Instance, error)
+	Launch(context.Context, string, mihomo.LaunchOptions) (mihomo.Instance, error)
 	Stop(context.Context, mihomo.Instance) error
 }
 
@@ -237,7 +237,7 @@ func (m *Manager) prepare(ctx context.Context, provider config.Provider, targetP
 	if err := proc.Validate(prepareCtx, runtimePath); err != nil {
 		return Snapshot{}, fmt.Errorf("validate isolated preparation config: %w", err)
 	}
-	inst, err := proc.Launch(prepareCtx, runtimePath)
+	inst, err := proc.Launch(prepareCtx, runtimePath, mihomo.LaunchOptions{})
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("launch isolated preparation: %w", err)
 	}

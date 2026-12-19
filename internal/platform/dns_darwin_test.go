@@ -173,6 +173,39 @@ func TestDarwinDNSWriteUsesNetworksetupArguments(t *testing.T) {
 	}
 }
 
+func TestDarwinDNSWriteRetriesWithElevationOnAuthorizationFailure(t *testing.T) {
+	run := newFakeDNSCommand()
+	elevate := newFakeDNSCommand()
+	key := dnsCommandKey(networksetupBinary, "-setdnsservers", "Wi-Fi", "198.18.0.2")
+	run.errs[key] = errors.New("authorization required")
+	elevate.responses[key] = ""
+	dns := &DarwinDNS{Run: run.run, Elevate: elevate.run}
+	if err := dns.Write(context.Background(), "Wi-Fi", ExplicitDNS("198.18.0.2")); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	want := []string{networksetupBinary, "-setdnsservers", "Wi-Fi", "198.18.0.2"}
+	if len(run.calls) != 1 || len(elevate.calls) != 1 {
+		t.Fatalf("unprivileged calls = %d, elevated calls = %d, want 1/1", len(run.calls), len(elevate.calls))
+	}
+	if !reflect.DeepEqual(elevate.calls[0], want) {
+		t.Errorf("elevated call = %#v, want %#v", elevate.calls[0], want)
+	}
+}
+
+func TestDarwinDNSWriteDoesNotElevateOtherFailures(t *testing.T) {
+	run := newFakeDNSCommand()
+	elevate := newFakeDNSCommand()
+	key := dnsCommandKey(networksetupBinary, "-setdnsservers", "Wi-Fi", "Empty")
+	run.errs[key] = errors.New("not a recognized network service")
+	dns := &DarwinDNS{Run: run.run, Elevate: elevate.run}
+	if err := dns.Write(context.Background(), "Wi-Fi", AutomaticDNS()); err == nil {
+		t.Fatal("Write() expected error")
+	}
+	if len(elevate.calls) != 0 {
+		t.Errorf("elevated calls = %#v, want none", elevate.calls)
+	}
+}
+
 func TestDarwinDNSRealInactiveService(t *testing.T) {
 	service := strings.TrimSpace(os.Getenv("MIO_TEST_DARWIN_DNS_SERVICE"))
 	if service == "" {

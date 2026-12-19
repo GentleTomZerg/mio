@@ -121,12 +121,17 @@ is on PATH. Keep the installed binary distinct from the old local helper.
 ## Machine cutover and fallback
 
 - [ ] Record original system DNS independently, including automatic mode.
-      Stop the old proxy with the old shell function. Verify DNS afterward
-      because the shell stop path can clear custom settings.
+      Stop the old proxy and any manually launched root `mihomo` process with
+      the old shell function or explicit signal. Verify DNS afterward because
+      the shell stop path can clear custom settings.
+- [ ] Repair root-owned legacy files under the upstream home once with an
+      explicit `sudo chown -R <user>:<group> ~/.config/mihomo` before starting
+      a TUN deployment; `mio doctor` reports blocking ownership.
 - [ ] Open a fresh shell without the old function. Confirm the installed Go
       binary, selected config directory and upstream home. Run `mio doctor`.
 - [ ] Switch while stopped, start, inspect status and provider current.
-      Confirm forwarding through an intended proxy route and controller access.
+      Confirm sudo authentication, root mihomo identity, active TUN, forwarding
+      through an intended proxy route and controller access.
 - [ ] Test a temporary provider, switch, restart and repeated stop.
       Verify persistent selection and exact DNS restoration. Confirm a failed
       preparation leaves the current working instance untouched.

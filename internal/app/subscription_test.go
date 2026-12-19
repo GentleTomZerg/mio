@@ -23,22 +23,26 @@ import (
 )
 
 type stubProcess struct {
-	inst          mihomo.Instance
-	validateCalls int
-	launchCalls   int
-	stopCalls     int
-	checkErr      error
-	validateErr   error
-	launchErr     error
-	stopErr       error
-	validateHook  func(context.Context, string) error
-	launchHook    func(context.Context, string) (mihomo.Instance, error)
-	checkHook     func(mihomo.Instance) (platform.ProcessIdentity, error)
-	stopHook      func(context.Context, mihomo.Instance) error
-	locateHook    func(context.Context, string) ([]mihomo.Instance, error)
-	launchedPaths []string
-	launched      map[string]mihomo.Instance
-	stopped       []mihomo.Instance
+	inst              mihomo.Instance
+	validateCalls     int
+	authenticateCalls int
+	launchCalls       int
+	stopCalls         int
+	checkErr          error
+	validateErr       error
+	authenticateErr   error
+	launchErr         error
+	stopErr           error
+	authenticateHook  func(context.Context) error
+	launchOptions     []mihomo.LaunchOptions
+	validateHook      func(context.Context, string) error
+	launchHook        func(context.Context, string) (mihomo.Instance, error)
+	checkHook         func(mihomo.Instance) (platform.ProcessIdentity, error)
+	stopHook          func(context.Context, mihomo.Instance) error
+	locateHook        func(context.Context, string) ([]mihomo.Instance, error)
+	launchedPaths     []string
+	launched          map[string]mihomo.Instance
+	stopped           []mihomo.Instance
 }
 
 func (p *stubProcess) Validate(ctx context.Context, runtimePath string) error {
@@ -49,9 +53,18 @@ func (p *stubProcess) Validate(ctx context.Context, runtimePath string) error {
 	return p.validateErr
 }
 
-func (p *stubProcess) Launch(ctx context.Context, runtimePath string) (mihomo.Instance, error) {
+func (p *stubProcess) Authenticate(ctx context.Context) error {
+	p.authenticateCalls++
+	if p.authenticateHook != nil {
+		return p.authenticateHook(ctx)
+	}
+	return p.authenticateErr
+}
+
+func (p *stubProcess) Launch(ctx context.Context, runtimePath string, opts mihomo.LaunchOptions) (mihomo.Instance, error) {
 	p.launchCalls++
 	p.launchedPaths = append(p.launchedPaths, runtimePath)
+	p.launchOptions = append(p.launchOptions, opts)
 	var inst mihomo.Instance
 	var err error
 	switch {
@@ -131,6 +144,7 @@ type appFixture struct {
 	subs        *stubSubscriptions
 	dns         *fakeDNS
 	healthCheck func(context.Context, health.Target) health.Result
+	tunCheck    TUNCheckFunc
 	now         time.Time
 	upstream    string
 	cachePath   string
@@ -181,6 +195,9 @@ func (f *appFixture) app() *App {
 		a.HealthCheck = f.healthCheck
 	} else {
 		a.HealthCheck = passingHealth
+	}
+	if f.tunCheck != nil {
+		a.TUNCheck = f.tunCheck
 	}
 	return a
 }

@@ -166,7 +166,7 @@ while true; do sleep 0.05; done
 	if err := process.Validate(ctx, runtimePath); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	inst, err := process.Launch(ctx, runtimePath)
+	inst, err := process.Launch(ctx, runtimePath, LaunchOptions{})
 	if err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -51,12 +52,13 @@ type activationResult struct {
 }
 
 type preparedActivation struct {
-	generation  string
-	runtimePath string
-	provider    config.Provider
-	snapshot    subscription.Snapshot
-	endpoints   config.Endpoints
-	warnings    []string
+	generation   string
+	runtimePath  string
+	provider     config.Provider
+	snapshot     subscription.Snapshot
+	endpoints    config.Endpoints
+	requirements config.RuntimeRequirements
+	warnings     []string
 }
 
 type verificationResult struct {
@@ -133,6 +135,10 @@ func (a *App) prepareCandidate(ctx context.Context, provider config.Provider) (p
 	if err != nil {
 		return preparedActivation{}, err
 	}
+	requirements, err := config.DeriveRequirements(built.Runtime)
+	if err != nil {
+		return preparedActivation{}, err
+	}
 	generation, runtimePath, err := state.AllocateGeneration(a.Paths.StateDir, built.Runtime)
 	if err != nil {
 		return preparedActivation{}, err
@@ -148,12 +154,13 @@ func (a *App) prepareCandidate(ctx context.Context, provider config.Provider) (p
 	}
 	cleanup = false
 	return preparedActivation{
-		generation:  generation,
-		runtimePath: runtimePath,
-		provider:    provider,
-		snapshot:    snapshot,
-		endpoints:   endpoints,
-		warnings:    warnings,
+		generation:   generation,
+		runtimePath:  runtimePath,
+		provider:     provider,
+		snapshot:     snapshot,
+		endpoints:    endpoints,
+		requirements: requirements,
+		warnings:     warnings,
 	}, nil
 }
 
@@ -183,6 +190,14 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 			_ = state.RemoveGeneration(a.Paths.StateDir, cand.generation)
 		}
 	}()
+
+	if err := a.authenticateActivation(ctx, req, cand); err != nil {
+		cause := fmt.Errorf("authenticate elevation for provider %s: %w", req.Provider.Name, err)
+		if usesOperationFailureReport(req) {
+			return activationResult{}, activationFailure(req, "authentication", cause, prepareRecovery(req))
+		}
+		return activationResult{}, cause
+	}
 
 	pending := state.Pending{
 		Version:           state.Version,
@@ -301,7 +316,7 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 		return activationResult{}, cause
 	}
 
-	inst, err := a.Process.Launch(ctx, cand.runtimePath)
+	inst, err := a.Process.Launch(ctx, cand.runtimePath, mihomo.LaunchOptions{Elevated: cand.requirements.TUN})
 	if err != nil {
 		cause := fmt.Errorf("launch provider %s: %w", req.Provider.Name, err)
 		if req.Replace && usesOperationFailureReport(req) {
@@ -465,6 +480,9 @@ func (a *App) verifyCandidate(ctx context.Context, cand preparedActivation, inst
 	target := a.healthTarget(ctx, cand.endpoints, cand.provider.Name, inst, a.Preferences.Health.StartupTimeout)
 	result := a.runHealth(ctx, target)
 	checks := append([]health.CheckResult{}, result.Checks...)
+	if cand.requirements.TUN {
+		checks = append(checks, a.tunCheck(ctx, cand.requirements))
+	}
 	checks = append(checks, buildCacheCheck(cand.provider.Name, cand.provider, true, cand.snapshot, nil, a.now()))
 	warnings := warningsFromChecks(checks)
 	warnings = append(warnings, cand.warnings...)
@@ -472,7 +490,7 @@ func (a *App) verifyCandidate(ctx context.Context, cand preparedActivation, inst
 	_, preCheckErr := a.Process.Check(inst)
 	dnsOwnershipChanged := false
 	var dnsApplyErr error
-	if result.Healthy() && preCheckErr == nil {
+	if result.Healthy() && preCheckErr == nil && !hasFailure(checks) {
 		dnsWarnings, ownershipChanged, err := a.applyManagedDNS(ctx)
 		dnsOwnershipChanged = ownershipChanged
 		dnsApplyErr = err
@@ -518,15 +536,47 @@ func (a *App) verifyPreviousDeployment(ctx context.Context, providerName, genera
 	if err != nil {
 		return fmt.Errorf("derive previous endpoints: %w", err)
 	}
+	requirements, err := config.DeriveRequirements(runtimeData)
+	if err != nil {
+		return fmt.Errorf("derive previous requirements: %w", err)
+	}
 	target := a.healthTarget(ctx, endpoints, providerName, inst, a.Preferences.Health.StartupTimeout)
 	result := a.runHealth(ctx, target)
-	if !result.Healthy() {
-		return fmt.Errorf("previous deployment checks failed: %s", describeFailures(result.Checks))
+	checks := append([]health.CheckResult{}, result.Checks...)
+	if requirements.TUN {
+		checks = append(checks, a.tunCheck(ctx, requirements))
+	}
+	if !result.Healthy() || hasFailure(checks) {
+		return fmt.Errorf("previous deployment checks failed: %s", describeFailures(checks))
 	}
 	if _, err := a.Process.Check(inst); err != nil {
 		return fmt.Errorf("previous deployment process check failed: %w", err)
 	}
 	return nil
+}
+
+func (a *App) authenticateActivation(ctx context.Context, req activationRequest, cand preparedActivation) error {
+	if !req.Launch || os.Geteuid() == 0 {
+		return nil
+	}
+	needLaunch := cand.requirements.TUN
+	needStop := req.Replace && req.Previous.Instance.UID == 0
+	if !needLaunch && !needStop {
+		return nil
+	}
+	return a.Process.Authenticate(ctx)
+}
+
+func (a *App) launchRuntime(ctx context.Context, runtimePath string) (mihomo.Instance, error) {
+	data, err := os.ReadFile(runtimePath)
+	if err != nil {
+		return mihomo.Instance{}, fmt.Errorf("read runtime for launch: %w", err)
+	}
+	requirements, err := config.DeriveRequirements(data)
+	if err != nil {
+		return mihomo.Instance{}, err
+	}
+	return a.Process.Launch(ctx, runtimePath, mihomo.LaunchOptions{Elevated: requirements.TUN})
 }
 
 func (a *App) recoverRunningReplacement(ctx context.Context, req activationRequest, cand preparedActivation, previousDNSExists bool, launched *mihomo.Instance, verification *verificationResult, step string, cause error) error {
@@ -559,7 +609,7 @@ func (a *App) recoverRunningReplacement(ctx context.Context, req activationReque
 		case err != nil:
 			rollbackErr = fmt.Errorf("resolve previous generation %s: %w", prev.Generation, err)
 		default:
-			inst, launchErr := a.Process.Launch(cleanupCtx, runtimePath)
+			inst, launchErr := a.launchRuntime(cleanupCtx, runtimePath)
 			if launchErr != nil {
 				rollbackErr = fmt.Errorf("launch previous provider %s (generation %s): %w", prev.Provider, prev.Generation, launchErr)
 				break

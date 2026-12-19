@@ -19,12 +19,13 @@ const (
 // DarwinDNS manages macOS network service resolver settings through
 // networksetup.
 type DarwinDNS struct {
-	Run dnsCommandRunner
+	Run     dnsCommandRunner
+	Elevate dnsCommandRunner
 }
 
 // NewDNS constructs the macOS system DNS adapter.
 func NewDNS() DNS {
-	return &DarwinDNS{Run: runDNSCommand}
+	return &DarwinDNS{Run: runDNSCommand, Elevate: runElevatedDNSCommand}
 }
 
 func (d *DarwinDNS) runner() dnsCommandRunner {
@@ -114,6 +115,12 @@ func (d *DarwinDNS) Write(ctx context.Context, service string, config DNSConfig)
 		return fmt.Errorf("apply DNS for service %q: unknown mode %q", service, config.Mode)
 	}
 	if _, err := d.runner()(ctx, networksetupBinary, args...); err != nil {
+		if d.Elevate != nil && isDNSAuthorizationError(err) {
+			if _, elevateErr := d.Elevate(ctx, networksetupBinary, args...); elevateErr != nil {
+				return fmt.Errorf("apply DNS for service %q with sudo: %w", service, elevateErr)
+			}
+			return nil
+		}
 		return fmt.Errorf("apply DNS for service %q: %w", service, err)
 	}
 	return nil
@@ -126,7 +133,27 @@ func runDNSCommand(ctx context.Context, name string, args ...string) (string, er
 		ctx = context.Background()
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	return runDNSCommandWith(ctx, cmd, name, args)
+}
+
+func runElevatedDNSCommand(ctx context.Context, name string, args ...string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sudo := NewSudo()
+	if err := sudo.Authenticate(ctx); err != nil {
+		return "", err
+	}
+	cmd, err := sudo.Command(name, args...)
+	if err != nil {
+		return "", err
+	}
+	return runDNSCommandWith(ctx, cmd, name, args)
+}
+
+func runDNSCommandWith(_ context.Context, cmd *exec.Cmd, name string, args []string) (string, error) {
 	var stdout, stderr bytes.Buffer
+	cmd.Stdin = nil
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -137,6 +164,30 @@ func runDNSCommand(ctx context.Context, name string, args ...string) (string, er
 		return stdout.String(), fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return stdout.String(), nil
+}
+
+func isDNSAuthorizationError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"authorization",
+		"not authorized",
+		"not authorised",
+		"must be root",
+		"must be run as root",
+		"requires root",
+		"administrator",
+		"admin privileges",
+		"permission denied",
+		"operation not permitted",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseNetworksetupDNSOutput(output string) (DNSConfig, error) {

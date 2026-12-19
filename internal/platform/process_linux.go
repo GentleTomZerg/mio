@@ -65,8 +65,15 @@ func Inspect(pid int) (ProcessIdentity, error) {
 		arguments = append(arguments, string(part))
 	}
 
-	executable, _ := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+	executable, readErr := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
 	executable = strings.TrimSuffix(executable, " (deleted)")
+	if readErr != nil || executable == "" {
+		// Unprivileged inspection of a root-owned process may be denied
+		// /proc/<pid>/exe. Launch always passes an absolute argv[0].
+		if len(arguments) > 0 && filepath.IsAbs(arguments[0]) {
+			executable = arguments[0]
+		}
+	}
 
 	uid := -1
 	if info, err := os.Stat(filepath.Join("/proc", strconv.Itoa(pid))); err == nil {

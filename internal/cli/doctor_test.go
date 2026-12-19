@@ -51,7 +51,7 @@ func TestDoctorFreshMachineJSONAndNoSideEffects(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.stdout), &report); err != nil {
 		t.Fatalf("unmarshal doctor JSON: %v\n%s", err, res.stdout)
 	}
-	wantNames := []string{"binary", "paths", "permissions", "policy", "cache", "conflicts", "recovery", "dns"}
+	wantNames := []string{"binary", "paths", "permissions", "policy", "cache", "conflicts", "recovery", "dns", "tun"}
 	gotNames := make([]string, 0, len(report.Checks))
 	for _, check := range report.Checks {
 		gotNames = append(gotNames, check.Name)
