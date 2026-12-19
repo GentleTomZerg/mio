@@ -109,6 +109,48 @@ func nextGenerationNumber(generationsDir string) int64 {
 	return max + 1
 }
 
+// ProtectedPath is one mio-owned state path and its required privacy mode.
+type ProtectedPath struct {
+	Label string
+	Path  string
+	Dir   bool
+}
+
+// ProtectedPaths lists the durable state paths owned by this package.
+func ProtectedPaths(stateDir string) []ProtectedPath {
+	paths := []ProtectedPath{
+		{Label: "state directory", Path: stateDir, Dir: true},
+		{Label: "state.json", Path: filepath.Join(stateDir, "state.json")},
+		{Label: "pending.json", Path: filepath.Join(stateDir, "pending.json")},
+		{Label: "dns.json", Path: filepath.Join(stateDir, "dns.json")},
+		{Label: "mio.lock", Path: filepath.Join(stateDir, "mio.lock")},
+		{Label: "logs directory", Path: filepath.Join(stateDir, "logs"), Dir: true},
+		{Label: "runtime log", Path: filepath.Join(stateDir, "logs", "mihomo.log")},
+		{Label: "generations directory", Path: filepath.Join(stateDir, "generations"), Dir: true},
+	}
+	entries, err := os.ReadDir(filepath.Join(stateDir, "generations"))
+	if err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			dir, err := GenerationDir(stateDir, entry.Name())
+			if err != nil {
+				continue
+			}
+			runtimePath, err := RuntimePath(stateDir, entry.Name())
+			if err != nil {
+				continue
+			}
+			paths = append(paths,
+				ProtectedPath{Label: "generation directory", Path: dir, Dir: true},
+				ProtectedPath{Label: "generation runtime", Path: runtimePath},
+			)
+		}
+	}
+	return paths
+}
+
 // GenerationDir returns the directory for a validated generation id.
 func GenerationDir(stateDir, generation string) (string, error) {
 	if err := validateGeneration(generation); err != nil {

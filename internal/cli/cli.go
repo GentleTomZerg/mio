@@ -159,6 +159,7 @@ func (c *cli) newRootCommand() *cobra.Command {
 	root.AddCommand(c.newRestartCommand())
 	root.AddCommand(c.newStopCommand())
 	root.AddCommand(c.newRecoverCommand())
+	root.AddCommand(c.newDoctorCommand())
 	root.AddCommand(c.newStatusCommand())
 	root.AddCommand(c.newVersionCommand())
 	return root

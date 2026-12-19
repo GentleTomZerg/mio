@@ -28,20 +28,26 @@ func NewProcess(binary, home, logsDir string) *Process {
 
 // ResolveBinary resolves the configured executable to an absolute path.
 func (p *Process) ResolveBinary() (string, error) {
-	if strings.TrimSpace(p.Binary) == "" {
+	return ResolveBinaryPath(p.Binary)
+}
+
+// ResolveBinaryPath resolves an executable name or path to an absolute,
+// executable, symlink-resolved path.
+func ResolveBinaryPath(binary string) (string, error) {
+	if strings.TrimSpace(binary) == "" {
 		return "", fmt.Errorf("mihomo binary is not configured")
 	}
 	var path string
-	if strings.ContainsRune(p.Binary, os.PathSeparator) {
-		absolute, err := filepath.Abs(p.Binary)
+	if strings.ContainsRune(binary, os.PathSeparator) {
+		absolute, err := filepath.Abs(binary)
 		if err != nil {
-			return "", fmt.Errorf("resolve mihomo binary %q: %w", p.Binary, err)
+			return "", fmt.Errorf("resolve mihomo binary %q: %w", binary, err)
 		}
 		path = absolute
 	} else {
-		found, err := exec.LookPath(p.Binary)
+		found, err := exec.LookPath(binary)
 		if err != nil {
-			return "", fmt.Errorf("find mihomo binary %q on PATH: %w", p.Binary, err)
+			return "", fmt.Errorf("find mihomo binary %q on PATH: %w", binary, err)
 		}
 		path = found
 	}

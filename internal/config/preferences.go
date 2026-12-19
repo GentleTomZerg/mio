@@ -73,6 +73,26 @@ func DefaultPreferences(goos string) Preferences {
 	}
 }
 
+// DefaultPreferencesFor resolves default preferences for the supplied path context.
+func DefaultPreferencesFor(opts PreferencesOptions) Preferences {
+	if opts.GOOS == "" {
+		opts.GOOS = runtime.GOOS
+	}
+	if opts.HomeDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			opts.HomeDir = home
+		}
+	}
+	if opts.WorkingDir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			opts.WorkingDir = wd
+		}
+	}
+	prefs := DefaultPreferences(opts.GOOS)
+	prefs.Mihomo.Home = normalizeMioPath(prefs.Mihomo.Home, opts.HomeDir, opts.WorkingDir)
+	return prefs
+}
+
 // LoadPreferences loads mio.yaml if present and applies omitted defaults.
 func LoadPreferences(path string, opts PreferencesOptions) (Preferences, error) {
 	if opts.GOOS == "" {
@@ -93,9 +113,7 @@ func LoadPreferences(path string, opts PreferencesOptions) (Preferences, error) 
 		opts.WorkingDir = wd
 	}
 
-	prefs := DefaultPreferences(opts.GOOS)
-	// Expand the default home path using the supplied home directory too.
-	prefs.Mihomo.Home = normalizeMioPath(prefs.Mihomo.Home, opts.HomeDir, opts.WorkingDir)
+	prefs := DefaultPreferencesFor(opts)
 
 	data, err := os.ReadFile(path)
 	if err != nil {
