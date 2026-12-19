@@ -762,14 +762,24 @@ proxy-providers:
 	}
 	m, tempBase := testManager(t, upstream)
 	m.Binary = binary
-	m.Timeout = 120 * time.Millisecond
+	m.Timeout = 2 * time.Second
 	m.waitReady = func(ctx context.Context, req readyRequest) error {
+		for {
+			if _, err := os.Stat(pidFile); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
 		<-ctx.Done()
 		return ctx.Err()
 	}
 	_, err := m.Ensure(context.Background(), provider)
-	if err == nil {
-		t.Fatal("Ensure() expected timeout error")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("Ensure() error = %v, want timeout error", err)
 	}
 	data, readErr := os.ReadFile(pidFile)
 	if readErr != nil {
