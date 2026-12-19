@@ -31,6 +31,23 @@ func (c *cli) newStartCommand() *cobra.Command {
 	return cmd
 }
 
+func (c *cli) newRestartCommand() *cobra.Command {
+	var providerName string
+	cmd := &cobra.Command{
+		Use:   "restart",
+		Short: "Prepare a fresh generation and replace the owned process",
+		Args:  noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("provider") && providerName == "" {
+				return usagef("--provider requires a provider name")
+			}
+			return c.restart(cmd.Context(), cmd.OutOrStdout(), providerName)
+		},
+	}
+	cmd.Flags().StringVar(&providerName, "provider", "", "provider name for a temporary restart")
+	return cmd
+}
+
 func (c *cli) newStopCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop",
@@ -74,6 +91,27 @@ func (c *cli) start(ctx context.Context, out io.Writer, providerName string) err
 		if _, err := fmt.Fprintf(out, "Started provider %s (generation %s, pid %d)\n", result.Provider, result.Generation, result.Instance.PID); err != nil {
 			return err
 		}
+	}
+	for _, warning := range result.Warnings {
+		if _, err := fmt.Fprintf(out, "Warning: %s\n", warning); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *cli) restart(ctx context.Context, out io.Writer, providerName string) error {
+	paths, catalog, prefs, err := c.loadConfig()
+	if err != nil {
+		return err
+	}
+	a := app.New(paths, catalog, prefs)
+	result, err := a.RestartDetailed(ctx, app.StartOptions{Provider: providerName})
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Restarted provider %s (generation %s, pid %d)\n", result.Provider, result.Generation, result.Instance.PID); err != nil {
+		return err
 	}
 	for _, warning := range result.Warnings {
 		if _, err := fmt.Fprintf(out, "Warning: %s\n", warning); err != nil {

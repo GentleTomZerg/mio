@@ -157,7 +157,7 @@ func (a *App) prepareCandidate(ctx context.Context, provider config.Provider) (p
 	}, nil
 }
 
-// activate is the single activation core used by start and switch. It prepares
+// activate is the single activation core used by start, restart and switch. It prepares
 // a candidate, persists intent, optionally replaces the owned process, verifies
 // health and atomically commits deployment (and intended selection when asked).
 func (a *App) activate(ctx context.Context, req activationRequest) (activationResult, error) {
@@ -165,15 +165,15 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	if req.Replace {
 		_, exists, err := state.LoadDNS(a.Paths.StateDir)
 		if err != nil {
-			return activationResult{}, switchFailure(req, "preparation", fmt.Errorf("prepare provider %s: inspect DNS ownership: %w", req.Provider.Name, err), prepareRecovery(req))
+			return activationResult{}, activationFailure(req, "preparation", fmt.Errorf("prepare provider %s: inspect DNS ownership: %w", req.Provider.Name, err), prepareRecovery(req))
 		}
 		previousDNSExists = exists
 	}
 
 	cand, err := a.prepareCandidate(ctx, req.Provider)
 	if err != nil {
-		if req.Operation == "switch" {
-			return activationResult{}, switchFailure(req, "preparation", fmt.Errorf("prepare provider %s: %w", req.Provider.Name, err), prepareRecovery(req))
+		if usesOperationFailureReport(req) {
+			return activationResult{}, activationFailure(req, "preparation", fmt.Errorf("prepare provider %s: %w", req.Provider.Name, err), prepareRecovery(req))
 		}
 		return activationResult{}, fmt.Errorf("prepare provider %s: %w", req.Provider.Name, err)
 	}
@@ -198,8 +198,8 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	}
 	if err := a.savePending(pending); err != nil {
 		cause := fmt.Errorf("prepare provider %s: persist pending intent: %w", req.Provider.Name, err)
-		if req.Operation == "switch" {
-			return activationResult{}, switchFailure(req, "preparation", cause, prepareRecovery(req))
+		if usesOperationFailureReport(req) {
+			return activationResult{}, activationFailure(req, "preparation", cause, prepareRecovery(req))
 		}
 		return activationResult{}, cause
 	}
@@ -212,8 +212,8 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 		if err := a.savePending(pending); err != nil {
 			clearPending()
 			cause := fmt.Errorf("persist pending commit intent: %w", err)
-			if req.Operation == "switch" {
-				return activationResult{}, switchFailure(req, "commit", cause, stoppedRecovery(req))
+			if usesOperationFailureReport(req) {
+				return activationResult{}, activationFailure(req, "commit", cause, stoppedRecovery(req))
 			}
 			return activationResult{}, cause
 		}
@@ -221,15 +221,15 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 		if err := a.saveState(newRecord); err != nil {
 			clearPending()
 			cause := fmt.Errorf("commit deployment and selection: %w", err)
-			if req.Operation == "switch" {
-				return activationResult{}, switchFailure(req, "commit", cause, stoppedRecovery(req))
+			if usesOperationFailureReport(req) {
+				return activationResult{}, activationFailure(req, "commit", cause, stoppedRecovery(req))
 			}
 			return activationResult{}, cause
 		}
 		cleanupCandidate = false
 		if err := a.clearPendingState(); err != nil {
-			if req.Operation == "switch" {
-				return activationResult{}, switchCleanupFailure(req, fmt.Sprintf("selection %s and deployment generation %s", req.IntendedSelection, cand.generation), err)
+			if usesOperationFailureReport(req) {
+				return activationResult{}, activationCleanupFailure(req, committedOutcome(req, cand.generation), err)
 			}
 			return activationResult{}, fmt.Errorf("%s provider %s committed but failed to clear pending state: %w", req.Operation, req.Provider.Name, err)
 		}
@@ -247,8 +247,8 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 		if err := a.savePending(pending); err != nil {
 			clearPending()
 			cause := fmt.Errorf("persist replace intent: %w", err)
-			if req.Operation == "switch" {
-				return activationResult{}, switchFailure(req, "activation", cause, runningUnchangedRecovery(req))
+			if usesOperationFailureReport(req) {
+				return activationResult{}, activationFailure(req, "activation", cause, runningUnchangedRecovery(req))
 			}
 			return activationResult{}, cause
 		}
@@ -261,14 +261,14 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 			switch {
 			case checkErr == nil:
 				clearPending()
-				if req.Operation == "switch" {
-					return activationResult{}, switchFailure(req, "activation", stopCause, fmt.Sprintf("rollback not required: previous provider %s (generation %s) still serving unchanged", displayProvider(req.Previous.Provider), req.Previous.Generation))
+				if usesOperationFailureReport(req) {
+					return activationResult{}, activationFailure(req, "activation", stopCause, fmt.Sprintf("rollback not required: previous provider %s (generation %s) still serving unchanged", displayProvider(req.Previous.Provider), req.Previous.Generation))
 				}
 				return activationResult{}, stopCause
 			case errors.Is(checkErr, mihomo.ErrProcessExited):
-				if req.Operation == "switch" {
+				if usesOperationFailureReport(req) {
 					cleanupCandidate = false
-					return activationResult{}, a.recoverRunningSwitch(ctx, req, cand, previousDNSExists, nil, nil, "activation", stopCause)
+					return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, nil, nil, "activation", stopCause)
 				}
 				return activationResult{}, stopCause
 			default:
@@ -278,8 +278,8 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 				if dnsErr != nil {
 					rollbackErr = fmt.Errorf("%w; safe DNS restoration: %w", rollbackErr, dnsErr)
 				}
-				if req.Operation == "switch" {
-					return activationResult{}, switchDoubleFailure(req, "activation", stopCause, rollbackErr)
+				if usesOperationFailureReport(req) {
+					return activationResult{}, activationDoubleFailure(req, "activation", stopCause, rollbackErr)
 				}
 				return activationResult{}, fmt.Errorf("%w (%v)", stopCause, rollbackErr)
 			}
@@ -289,13 +289,13 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	pending.Phase = "launching"
 	if err := a.savePending(pending); err != nil {
 		cause := fmt.Errorf("persist launch intent: %w", err)
-		if req.Replace && req.Operation == "switch" {
+		if req.Replace && usesOperationFailureReport(req) {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningSwitch(ctx, req, cand, previousDNSExists, nil, nil, "activation", cause)
+			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, nil, nil, "activation", cause)
 		}
 		clearPending()
-		if req.Operation == "switch" {
-			return activationResult{}, switchFailure(req, "activation", cause, prepareRecovery(req))
+		if usesOperationFailureReport(req) {
+			return activationResult{}, activationFailure(req, "activation", cause, stoppedFailureRecovery(req))
 		}
 		return activationResult{}, cause
 	}
@@ -303,12 +303,15 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	inst, err := a.Process.Launch(ctx, cand.runtimePath)
 	if err != nil {
 		cause := fmt.Errorf("launch provider %s: %w", req.Provider.Name, err)
-		if req.Replace && req.Operation == "switch" {
+		if req.Replace && usesOperationFailureReport(req) {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningSwitch(ctx, req, cand, previousDNSExists, nil, nil, "activation", cause)
+			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, nil, nil, "activation", cause)
 		}
 		clearPending()
 		dnsWarnings, dnsErr := a.reconcileStartDNS(verificationResult{})
+		if usesOperationFailureReport(req) {
+			cause = activationFailure(req, "activation", cause, stoppedFailureRecovery(req))
+		}
 		return activationResult{}, finishStartEarlyFailure(cause, dnsWarnings, dnsErr, nil)
 	}
 
@@ -316,26 +319,32 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	pending.Instance = instanceToState(inst)
 	if err := a.savePending(pending); err != nil {
 		cause := fmt.Errorf("persist candidate identity: %w", err)
-		if req.Replace && req.Operation == "switch" {
+		if req.Replace && usesOperationFailureReport(req) {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningSwitch(ctx, req, cand, previousDNSExists, &inst, nil, "activation", cause)
+			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, nil, "activation", cause)
 		}
 		stopErr := a.stopCandidate(inst)
 		clearPending()
 		dnsWarnings, dnsErr := a.reconcileStartDNS(verificationResult{})
+		if usesOperationFailureReport(req) {
+			cause = activationFailure(req, "activation", cause, stoppedFailureRecovery(req))
+		}
 		return activationResult{}, finishStartEarlyFailure(cause, dnsWarnings, dnsErr, stopErr)
 	}
 
 	verification := a.verifyCandidate(ctx, cand, inst)
 	if verification.failure != nil {
-		if req.Replace && req.Operation == "switch" {
+		if req.Replace && usesOperationFailureReport(req) {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningSwitch(ctx, req, cand, previousDNSExists, &inst, &verification, "activation", verification.failure)
+			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, &verification, "activation", verification.failure)
 		}
 		stopErr := a.stopCandidate(inst)
 		clearPending()
 		dnsWarnings, restoreErr := a.reconcileStartDNS(verification)
 		primary := verification.failure
+		if usesOperationFailureReport(req) {
+			primary = activationFailure(req, "activation", primary, stoppedFailureRecovery(req))
+		}
 		if restoreErr != nil {
 			return activationResult{}, fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
 		}
@@ -345,20 +354,26 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 		if stopErr != nil {
 			return activationResult{}, fmt.Errorf("%w; cleanup failed: %v", primary, stopErr)
 		}
+		if usesOperationFailureReport(req) {
+			return activationResult{}, primary
+		}
 		return activationResult{}, fmt.Errorf("%w; candidate stopped, previous deployment unchanged", primary)
 	}
 
 	pending.Phase = "committing"
 	if err := a.savePending(pending); err != nil {
 		cause := fmt.Errorf("persist commit intent: %w", err)
-		if req.Replace && req.Operation == "switch" {
+		if req.Replace && usesOperationFailureReport(req) {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningSwitch(ctx, req, cand, previousDNSExists, &inst, &verification, "commit", cause)
+			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, &verification, "commit", cause)
 		}
 		stopErr := a.stopCandidate(inst)
 		clearPending()
 		dnsWarnings, restoreErr := a.reconcileStartDNS(verification)
 		primary := cause
+		if usesOperationFailureReport(req) {
+			primary = activationFailure(req, "commit", cause, stoppedFailureRecovery(req))
+		}
 		if restoreErr != nil {
 			return activationResult{}, fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
 		}
@@ -371,14 +386,18 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	newRecord := buildCommittedRecord(req, cand.generation, &inst)
 	if err := a.saveState(newRecord); err != nil {
 		cause := fmt.Errorf("commit deployment state: %w", err)
-		if req.Replace && req.Operation == "switch" {
+		if req.Replace && usesOperationFailureReport(req) {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningSwitch(ctx, req, cand, previousDNSExists, &inst, &verification, "commit", cause)
+			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, &verification, "commit", cause)
 		}
 		stopErr := a.stopCandidate(inst)
 		clearPending()
 		dnsWarnings, restoreErr := a.reconcileStartDNS(verification)
-		primary := appendDNSWarnings(cause, dnsWarnings)
+		primary := cause
+		if usesOperationFailureReport(req) {
+			primary = activationFailure(req, "commit", cause, stoppedFailureRecovery(req))
+		}
+		primary = appendDNSWarnings(primary, dnsWarnings)
 		if restoreErr != nil {
 			return activationResult{}, fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
 		}
@@ -386,8 +405,8 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	}
 	cleanupCandidate = false
 	if err := a.clearPendingState(); err != nil {
-		if req.Operation == "switch" {
-			return activationResult{}, switchCleanupFailure(req, fmt.Sprintf("selection %s and deployment generation %s", req.IntendedSelection, cand.generation), err)
+		if usesOperationFailureReport(req) {
+			return activationResult{}, activationCleanupFailure(req, committedOutcome(req, cand.generation), err)
 		}
 		return activationResult{}, fmt.Errorf("%s provider %s committed but failed to clear pending state: %w", req.Operation, req.Provider.Name, err)
 	}
@@ -471,7 +490,7 @@ func (a *App) verifyPreviousDeployment(ctx context.Context, providerName, genera
 	return nil
 }
 
-func (a *App) recoverRunningSwitch(ctx context.Context, req activationRequest, cand preparedActivation, previousDNSExists bool, launched *mihomo.Instance, verification *verificationResult, step string, cause error) error {
+func (a *App) recoverRunningReplacement(ctx context.Context, req activationRequest, cand preparedActivation, previousDNSExists bool, launched *mihomo.Instance, verification *verificationResult, step string, cause error) error {
 	timeout := 10 * time.Second
 	if startup := a.Preferences.Health.StartupTimeout; startup > 0 {
 		timeout = startup + 10*time.Second
@@ -486,7 +505,7 @@ func (a *App) recoverRunningSwitch(ctx context.Context, req activationRequest, c
 			if dnsErr := a.safeRestoreDNSWithContext(cleanupCtx); dnsErr != nil {
 				rollbackErr = fmt.Errorf("%w; safe DNS restoration: %w", rollbackErr, dnsErr)
 			}
-			return switchDoubleFailure(req, step, cause, rollbackErr)
+			return activationDoubleFailure(req, step, cause, rollbackErr)
 		}
 	}
 
@@ -522,7 +541,7 @@ func (a *App) recoverRunningSwitch(ctx context.Context, req activationRequest, c
 		if dnsErr := a.safeRestoreDNSWithContext(cleanupCtx); dnsErr != nil {
 			rollbackErr = fmt.Errorf("%w; safe DNS restoration: %w", rollbackErr, dnsErr)
 		}
-		return switchDoubleFailure(req, step, cause, rollbackErr)
+		return activationDoubleFailure(req, step, cause, rollbackErr)
 	}
 
 	var dnsRollbackErr error
@@ -552,20 +571,20 @@ func (a *App) recoverRunningSwitch(ctx context.Context, req activationRequest, c
 		if dnsErr := a.safeRestoreDNSWithContext(cleanupCtx); dnsErr != nil {
 			rollbackErr = fmt.Errorf("%w; safe DNS restoration: %w", rollbackErr, dnsErr)
 		}
-		return switchDoubleFailure(req, step, cause, rollbackErr)
+		return activationDoubleFailure(req, step, cause, rollbackErr)
 	}
 	if dnsRollbackErr != nil {
-		return switchDoubleFailure(req, step, cause, dnsRollbackErr)
+		return activationDoubleFailure(req, step, cause, dnsRollbackErr)
 	}
 	if err := a.clearPendingState(); err != nil {
-		return fmt.Errorf("switch provider %s failed during %s: %w; recovery: rollback succeeded: reactivated previous provider %s (generation %s) and verified health, but clearing pending state failed: %w; recovery evidence retained; run 'mio recover'", req.Provider.Name, step, cause, prev.Provider, prev.Generation, err)
+		return fmt.Errorf("%s provider %s failed during %s: %w; recovery: rollback succeeded: reactivated previous provider %s (generation %s) and verified health, but clearing pending state failed: %w; recovery evidence retained; run 'mio recover'", req.Operation, req.Provider.Name, step, cause, prev.Provider, prev.Generation, err)
 	}
 	keep := []string{prev.Generation}
 	if prev.Record.PreviousGeneration != "" && prev.Record.PreviousGeneration != prev.Generation {
 		keep = append(keep, prev.Record.PreviousGeneration)
 	}
 	_ = state.PruneGenerations(a.Paths.StateDir, keep...)
-	return switchFailure(req, step, cause, fmt.Sprintf("rollback succeeded: reactivated previous provider %s (generation %s) and verified health", prev.Provider, prev.Generation))
+	return activationFailure(req, step, cause, fmt.Sprintf("rollback succeeded: reactivated previous provider %s (generation %s) and verified health", prev.Provider, prev.Generation))
 }
 
 func (a *App) reconcileStartDNS(v verificationResult) ([]string, error) {
@@ -606,16 +625,27 @@ func (a *App) safeRestoreDNSWithContext(ctx context.Context) error {
 	return err
 }
 
-func switchFailure(req activationRequest, step string, cause error, recovery string) error {
-	return fmt.Errorf("switch provider %s failed during %s: %w; recovery: %s", req.Provider.Name, step, cause, recovery)
+func usesOperationFailureReport(req activationRequest) bool {
+	return req.Operation == operationSwitch || req.Operation == operationRestart
 }
 
-func switchDoubleFailure(req activationRequest, step string, cause, recoveryErr error) error {
-	return fmt.Errorf("switch provider %s failed during %s: %w; recovery failed: rollback unsuccessful: %w; recovery evidence retained; run 'mio doctor' then 'mio recover'", req.Provider.Name, step, cause, recoveryErr)
+func activationFailure(req activationRequest, step string, cause error, recovery string) error {
+	return fmt.Errorf("%s provider %s failed during %s: %w; recovery: %s", req.Operation, req.Provider.Name, step, cause, recovery)
 }
 
-func switchCleanupFailure(req activationRequest, outcome string, cause error) error {
-	return fmt.Errorf("switch provider %s failed while clearing pending state after commit: %w; recovery: %s remain committed; run 'mio recover'", req.Provider.Name, cause, outcome)
+func activationDoubleFailure(req activationRequest, step string, cause, recoveryErr error) error {
+	return fmt.Errorf("%s provider %s failed during %s: %w; recovery failed: rollback unsuccessful: %w; recovery evidence retained; run 'mio doctor' then 'mio recover'", req.Operation, req.Provider.Name, step, cause, recoveryErr)
+}
+
+func activationCleanupFailure(req activationRequest, outcome string, cause error) error {
+	return fmt.Errorf("%s provider %s failed while clearing pending state after commit: %w; recovery: %s; run 'mio recover'", req.Operation, req.Provider.Name, cause, outcome)
+}
+
+func committedOutcome(req activationRequest, generation string) string {
+	if req.CommitSelection {
+		return fmt.Sprintf("selection %s and deployment generation %s remain committed", req.IntendedSelection, generation)
+	}
+	return fmt.Sprintf("deployment generation %s remains committed", generation)
 }
 
 func prepareRecovery(req activationRequest) string {
@@ -634,4 +664,8 @@ func stoppedRecovery(req activationRequest) string {
 		return fmt.Sprintf("previous selection %s and deployment left unchanged", req.Previous.Selection)
 	}
 	return "previous selection and deployment left unchanged"
+}
+
+func stoppedFailureRecovery(req activationRequest) string {
+	return "failed start left stopped; " + stoppedRecovery(req)
 }

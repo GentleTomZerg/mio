@@ -35,7 +35,7 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	lock, err := state.AcquireLock(a.Paths.StateDir, "start")
+	lock, err := state.AcquireLock(a.Paths.StateDir, operationStart)
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -122,7 +122,7 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 		previousProvider = record.Deployment.Provider
 	}
 	activated, err := a.activate(ctx, activationRequest{
-		Operation:         "start",
+		Operation:         operationStart,
 		Provider:          provider,
 		IntendedSelection: record.SelectedProvider,
 		CommitSelection:   false,
