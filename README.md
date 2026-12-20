@@ -1,149 +1,70 @@
 # mio
 
-`mio` builds a mihomo runtime for one provider, owns the process that runs it
-and checks that traffic can actually pass through it. It is a short-lived CLI
-for macOS and Linux: each command does its work and exits. There is no daemon.
+Run one mihomo proxy runtime safely from the command line on macOS and Linux.
 
-- **One provider per runtime.** Provider credentials stay in one private file.
-  Every runtime contains exactly one provider; no mio metadata reaches mihomo.
-- **Conservative changes.** Every mutation prepares and validates a new
-  runtime before disturbing a working deployment. Unhealthy candidates are
-  rolled back.
-- **Owned resources.** mio signals only the mihomo process it launched and
-  restores the system DNS settings it changed.
-- **Crash-safe state.** Mutations record durable intent first, so an
-  interrupted switch or stop can be recovered instead of guessed at.
+`mio` builds a mihomo runtime for one provider, owns the mihomo process it
+starts, checks that traffic can actually pass, restores the system DNS it
+changed, and recovers interrupted operations. There is no daemon and no GUI:
+each command does one job and exits. The owned mihomo process keeps running
+until you restart or stop it.
 
-## How it works
+## Why mio?
 
-mio turns three inputs into one runtime:
+mihomo does the proxying. `mio` handles the operational work around it.
 
-1. `base.yaml` holds native mihomo settings — ports, groups, rules, TUN, DNS,
-   local hosts — with an empty `proxy-providers` section.
-2. `providers.yaml` declares one or more named providers and, per provider,
-   explicit **import rules** saying which fields may be lifted from that
-   provider's cache into the runtime.
-3. The **provider cache** is the native provider document mihomo downloads to
-   the shared upstream home.
+| Approach | What you get |
+| --- | --- |
+| Plain `mihomo` | You assemble the runtime, launch and stop the process, watch health, and remember DNS cleanup yourself. |
+| GUI clients such as Clash Verge or Mihomo Party | A desktop UI and its own profile store. Good when you want buttons; less suited to terminal, script, or repo-based workflows. |
+| Hand-written scripts | You can start a process. Process ownership, atomic config changes, rollback, and crash recovery are still your problem. |
+| **mio** | A small CLI that owns one mihomo process and makes changes conservatively, with inspectable state and recovery. |
 
-```mermaid
-flowchart LR
-  base["base.yaml"] --> build["build runtime"]
-  cache["provider cache"] --> build
-  providers["providers.yaml<br/>provider + import rules"] --> build
-  build --> generation["new generation<br/>generations/0000042/runtime.yaml"]
-  generation --> validate["mihomo validation"]
-  validate --> process["one owned mihomo process"]
-  process --> checks["readiness and proxy checks"]
-```
+What `mio` aims for:
 
-A runtime is assembled in a fresh generation directory and never edited after
-validation. start, restart and switch follow the same pattern: prepare the
-provider cache if needed, build and validate a generation, record what is
-about to change, then start or replace the owned process and verify it. Only
-after critical checks pass does mio commit the new deployment. On failure the
-previous deployment is restored when possible; if not, recovery evidence is
-kept for `mio recover`.
+- **One provider per runtime.** Every runtime contains exactly one provider,
+  so groups and rules cannot silently reference nodes that are not loaded.
+- **Never break a working deployment.** Every change builds a new immutable
+  generation, validates it, replaces the process, and checks health before
+  committing. Unhealthy candidates are rolled back.
+- **Own only what it starts.** `mio` checks launch identity before signaling
+  anything, never adopts a foreign mihomo process, and restores the DNS and
+  process state it owns.
+- **Crash-safe and inspectable.** Each mutation records durable intent first.
+  Interrupted operations can be reconciled instead of guessed at.
+- **Explicit, not magical.** No live reload, no hidden daemon, no guessing
+  between providers when more than one exists.
 
-Two choices are deliberately separate:
-
-- **Selection** is the provider used by the next ordinary start or restart.
-  Only `mio provider switch NAME` changes it.
-- **Deployment** is the provider and generation mio has committed as its
-  runtime. A deployment can exist while stopped. A running process is verified
-  separately and may briefly differ from the selection after a temporary
-  start or restart.
-- Passing `--provider NAME` to `start` or `restart` creates a **temporary
-  deployment**. It does not change the selection.
-
-mio keeps its private data in the state directory:
-
-```text
-~/.local/state/mio/
-├── state.json              committed selection, deployment and process identity
-├── pending.json            in-flight mutation intent, used for recovery
-├── dns.json                original and applied managed DNS for one service
-├── mio.lock                nonblocking kernel lock for mutations
-├── logs/
-│   └── mihomo.log          owned process log (also used to verify TUN startup)
-└── generations/
-    └── 0000042/
-        └── runtime.yaml    immutable runtime built for one provider
-```
-
-mio checks launch identity before signaling anything: PID, executable, start
-token and arguments must match the recorded owned process. An unrelated
-mihomo process is never adopted or stopped. On macOS, mio records the original
-resolver configuration in `dns.json` before changing a network service and
-restores it on stop. Linux leaves system DNS untouched.
+`mio` is not a dashboard, a subscription service, a multi-provider
+multiplexer, or a live-reload controller. If you want a desktop app with
+click-to-switch profiles, a GUI client is probably a better fit.
 
 ## Quickstart
 
-Prerequisites: the Go toolchain, and a `mihomo` binary on `PATH` (or
-`mihomo.binary` in `mio.yaml`).
+Prerequisites: a `mihomo` binary on `PATH` (or `mihomo.binary` in `mio.yaml`).
+Build from source with the Go toolchain:
 
 ```sh
-make build        # build ./bin/mio
-make install      # install to ~/.local/bin/mio
-# or
-go install ./cmd/mio
-```
-
-Seed the configuration directory:
-
-```sh
+make install        # builds and installs ~/.local/bin/mio
+# or: go install ./cmd/mio
 mio init
 ```
 
-This creates missing files in `~/.config/mio/` with owner-only permissions and
-preserves existing ones: `base.yaml`, `providers.yaml` and `mio.yaml`.
-`mio init --print` prints the embedded examples without writing or reading
-private values. The seeded `base.yaml` is an editable starting point; its
-Chinese proxy-group names are examples that your rules and groups can change.
+`mio init` creates `~/.config/mio/base.yaml`, `providers.yaml`, and `mio.yaml`
+if missing. The seeded `base.yaml` is a working starting point; edit it freely.
 
-Replace the empty `proxy-providers: {}` in `~/.config/mio/providers.yaml`
-with your own providers. A minimal two-provider example:
+Put one provider in `~/.config/mio/providers.yaml` (replace the empty
+`proxy-providers: {}`):
 
 ```yaml
 proxy-providers:
   work:
     type: http
-    url: https://example.invalid/work
-    path: ./proxy_providers/work.yaml
+    url: https://example.invalid/work   # replace with your provider URL
+    path: ./proxy_providers/work.yaml   # each provider needs a distinct cache path
     interval: 3600
-    header:
-      User-Agent: ["clash.meta"]
-    x-mio:
-      import:
-        hosts:
-          mode: merge
-          required: true
-        dns.nameserver: replace
-  travel:
-    type: http
-    url: https://example.invalid/travel
-    path: ./proxy_providers/travel.yaml
-    interval: 7200
 ```
 
-Use distinct cache paths and real provider URLs/headers. `work` imports the
-provider cache's `hosts` and `dns.nameserver` fields; `travel` imports nothing
-and contributes only nodes. Import rules never touch `proxy-providers`, and
-`x-mio` is stripped from the runtime.
-
-Check the configuration offline:
-
-```sh
-mio config validate --provider work
-```
-
-On a fresh machine this can report a missing required import because no
-provider cache exists yet. That is expected: the cache is prepared by a
-switch, start or restart. If a provider URL answers 401 or 403 until you
-activate the subscription on the provider's website, mio reports an actionable
-preparation error, keeps any warm cache and lets you retry after activation.
-
-Select a provider and run it:
+Then select and run it:
 
 ```sh
 mio provider switch work
@@ -151,177 +72,162 @@ mio start
 mio status
 ```
 
-With the proxy stopped, `provider switch` prepares and validates the runtime
-and commits the selection without launching a process. `start` launches the
-selected deployment and waits for readiness. `status` reports the live
-process, generation and checks; it exits non-zero when stopped or unhealthy.
-
-Try another provider without changing the selection:
-
-```sh
-mio restart --provider travel   # replaces the running process only
-mio provider current
-mio restart                     # back to the selected provider, work
-```
-
-Illustrative output of `provider current` while the temporary deployment runs:
+Expected output lines (IDs and PIDs will differ):
 
 ```text
-work (persisted selection)
-Running provider: travel (deployed, different from selection)
+Selected provider work (generation 0000001, stopped)
+Started provider work (generation 0000002, pid 12345)
 ```
 
-`start --provider NAME` does the same temporary deployment when nothing is
-running. If a different provider is already running, `start --provider`
-returns a conflict and suggests `restart --provider` or `provider switch`.
+`provider switch` prepares the provider cache, builds and validates the first
+generation, and records the selection without starting it. `start` launches
+the selected deployment and waits until the controller, the provider, and a
+real proxy request pass. `status` prints the live state; it exits non-zero
+when stopped or unhealthy.
 
-Apply edits to `base.yaml` or `mio.yaml` by inspecting and replacing:
+By default the seeded `base.yaml` enables TUN, so `start`, `restart`, `stop`,
+and switching a running deployment ask for `sudo` to launch or signal a root
+mihomo. To run unprivileged, set `tun.enable: false` in `base.yaml`.
+
+Stop it with:
 
 ```sh
-# edit ~/.config/mio/base.yaml
-mio config explain --provider work
-mio restart
+mio stop
 ```
 
-There is no live reload. `config explain` shows cache age and each import
-rule's outcome without printing values; `restart` builds a fresh generation
-and replaces the process. `mio stop` stops only the owned process, reconciles
-leftover state and restores managed DNS.
+## How it works
 
-### Optional preferences
+```mermaid
+flowchart LR
+  base["base.yaml"] --> build["build runtime"]
+  cache["provider cache"] --> build
+  providers["providers.yaml<br/>provider + import rules"] --> build
+  build --> generation["immutable generation"]
+  generation --> validate["mihomo validation"]
+  validate --> process["owned mihomo process"]
+  process --> checks["readiness + proxy checks"]
+```
 
-`mio.yaml` accepts these settings; omit any to keep the defaults:
+- **Build.** `base.yaml` holds native mihomo settings (ports, groups, rules,
+  TUN, DNS, hosts). `providers.yaml` declares providers and optional import
+  rules. The provider cache is the native document mihomo downloads. `mio`
+  overlays allowed fields from the cache onto the base, installs exactly the
+  selected provider, strips its own `x-mio` metadata, and writes an immutable
+  generation under the state directory.
+- **Prepare.** A missing or unusable provider cache is fetched or repaired by
+  an isolated mihomo instance with unique ports, no TUN, and no system DNS
+  writes. A working deployment is not touched.
+- **Replace.** `start`, `restart`, and `switch` record intent in
+  `pending.json`, launch or replace the owned process, and run readiness and
+  proxy checks. State commits only after critical checks pass; otherwise the
+  previous deployment is restored, or recovery evidence is retained for later.
+- **Own.** Before any signal, `mio` verifies the recorded process identity
+  (PID, executable, start token, arguments) and refuses to touch an unrelated
+  mihomo. On macOS it records the original resolver configuration in `dns.json`
+  before changing a network service and restores only that service on stop.
+  Linux leaves system DNS untouched.
+
+Two choices are deliberately separate:
+
+- **Selection** is the provider used by the next ordinary start or restart.
+  Only `mio provider switch NAME` changes it.
+- **Deployment** is the provider and generation `mio` has committed as its
+  runtime; it can exist while stopped. `start --provider NAME` (when stopped)
+  or `restart --provider NAME` creates a **temporary deployment** for another
+  provider without changing the selection; starting a different provider while
+  one is already running is a conflict.
+
+There is no live reload: applying a rebuilt runtime always replaces the owned
+process. mihomo handles provider downloads and refresh; `mio` has no background
+updater and reports cache age as advisory information.
+
+Private state lives under `~/.local/state/mio/` (`state.json`, `pending.json`,
+`dns.json`, `mio.lock`, `logs/`, and `generations/`). Config and state use
+owner-only permissions; inspection commands redact credentials and values.
+
+### Import rules
+
+A provider contributes nodes by default, as in the quickstart. To copy extra
+fields from its cache into the runtime, add `x-mio.import`:
 
 ```yaml
-default-provider: work
-mihomo:
-  binary: mihomo
-  home: ~/.config/mihomo
-health:
-  startup-timeout: 20s
-  probe-timeout: 5s
-  probes:
-    - https://www.gstatic.com/generate_204
-    - https://www.youtube.com
-dns:
-  manage: true          # default: true on macOS, false on Linux
-  network-service: auto
-  server: 198.18.0.2
+    x-mio:
+      import:
+        hosts:
+          mode: merge
+          required: true
+        dns.nameserver: replace
 ```
 
-Configuration paths resolve in this order: `--config-dir`, `MIO_CONFIG_DIR`,
-`$XDG_CONFIG_HOME/mio`, then `~/.config/mio`. State resolves from
-`MIO_STATE_DIR`, `$XDG_STATE_HOME/mio`, then `~/.local/state/mio`. The upstream
-home defaults to `~/.config/mihomo`. See
-[docs/configuration.md](docs/configuration.md) for precedence, import policy
-grammar and merge semantics.
+`merge` combines collections while preserving local conflict winners; `replace`
+copies the whole field. Optional rules skip a missing path; `required: true`
+fails. Use `mio config explain --provider work` to see cache provenance and
+rule outcomes without printing values, and `mio config validate --provider work`
+to check inputs and assembled structure offline. Full grammar and merge rules
+are in [docs/configuration.md](docs/configuration.md#policy-grammar).
 
-## What the commands mean
+## Command map
 
-### Configuration — offline, does not touch process, selection, DNS or cache
-
-| Command | Meaning |
+| Command | What it means |
 | --- | --- |
-| `mio init [--print]` | Seed missing `base.yaml`, `providers.yaml` and `mio.yaml` from embedded examples. Existing files are kept. `--print` displays them without writing. |
-| `mio config build [--provider NAME] [--output FILE]` | Assemble the runtime offline and print a summary. The runtime is not written unless `--output` is given; that file is created with mode 0600 and must be outside managed generations. |
-| `mio config validate [--provider NAME]` | Check inputs, selection, import policy, cache availability, import outcomes and assembled structure offline: exactly one provider, no private metadata. It does not run upstream mihomo validation, which happens during activation. |
-| `mio config explain [--provider NAME]` | Show cache provenance and age, each rule's result, skips, conflicts and required failures without values. Supports `--json`. |
-| `mio version` | Print the mio build version without loading configuration. |
+| `mio init [--print]` | Seed missing example config files; preserve existing ones. `--print` writes nothing. |
+| `mio config build [--provider NAME] [--output FILE]` | Assemble offline and print a summary. Writes runtime YAML only with `--output` (mode 0600). |
+| `mio config validate [--provider NAME]` | Check inputs, policy, cache, imports, and assembled structure offline. |
+| `mio config explain [--provider NAME]` | Show cache age, rule outcomes, skips, conflicts, and required failures without values. |
+| `mio provider list` / `current` / `show NAME` | Inspect providers, cache, selection, and any different running provider. |
+| `mio provider switch NAME` | Prepare, validate, and change the persisted selection. While running, replaces the process only after checks pass. |
+| `mio start [--provider NAME]` | Ensure the selected (or temporary) deployment is running and healthy. Same healthy deployment is a no-op; another running provider is a conflict. |
+| `mio restart [--provider NAME]` | Build a fresh generation and replace the process (or start it if stopped). Never changes selection. |
+| `mio stop` | Stop only the verified owned process, restore managed DNS, and reconcile leftovers. |
+| `mio status` | Read-only running/healthy report with provider, generation, checks, warnings, and recovery needs. |
+| `mio doctor` | Read-only inspection of binary, paths, permissions, policy, cache, conflicts, recovery, DNS, and TUN. Never repairs. |
+| `mio recover` | Reconcile an interrupted operation from recorded evidence. Fix the cause reported by `doctor` first. |
+| `mio version` | Print the build version without loading configuration. |
 
-`--provider` on config commands and `start`/`restart` is explicit input. Without
-it, provider resolution uses persisted selection, then `default-provider`, then
-the sole defined provider. If several providers exist and none is chosen, mio
-lists them and asks you to run `mio provider switch NAME`; it never guesses by
-file order or falls through from a missing name.
+For automation, `status`, `doctor`, `provider list/current/show`, and
+`config explain` accept `--json`. Exit codes are `0` for success (warnings
+allowed), `1` for operational failure, and `2` for usage errors. See
+`mio --help` and [docs/SPEC.md](docs/SPEC.md) for the complete contract.
 
-### Providers — choosing and inspecting
+## Platform and scope
 
-| Command | Meaning |
-| --- | --- |
-| `mio provider list` | Show each provider's type, whether it is selected and deployed, and cache age or absence. Supports `--json`. |
-| `mio provider current` | Show the provider chosen for the next ordinary start, its source, and the running provider when it differs from the selection. Supports `--json`. |
-| `mio provider show NAME` | Describe one provider's type, redacted URL and headers, cache and import rules. Supports `--json`. |
-| `mio provider switch NAME` | Prepare the provider cache if needed, build and validate, and make `NAME` the selection. If running, replace the owned process and commit only after critical health checks pass; a failure restores the previous deployment and exits non-zero. If stopped, commit selection and deployment without launching. This is the only command that changes persisted selection. |
-
-### Runtime — starting, replacing and stopping one owned process
-
-| Command | Meaning |
-| --- | --- |
-| `mio start [--provider NAME]` | Ensure the requested deployment is running and healthy. Against the same healthy deployment it is a no-op. Missing or stale process evidence is reconciled. A different provider already running is a conflict; use `restart` or `switch`. `--provider` starts a temporary deployment and does not change selection. |
-| `mio restart [--provider NAME]` | Build a fresh generation and replace the owned process, starting it if stopped. Never changes persisted selection: without `--provider` it resolves the current selection; with `--provider` it runs a temporary deployment. |
-| `mio stop` | Stop only the verified owned process, restore managed DNS and reconcile leftover state. Succeeds cleanly if already stopped, including pending DNS or recovery cleanup. |
-| `mio status` | Read-only report: running/healthy, selected and deployed provider, generation, PID, uptime, checks, warnings and whether recovery is needed. Uses shorter bounded probes than startup. Supports `--json`; exits 1 when stopped or unhealthy. |
-
-### Inspection and recovery
-
-| Command | Meaning |
-| --- | --- |
-| `mio doctor` | Read-only inspection of binary availability, paths, permissions, policy, cache, conflicts, pending recovery, DNS ownership and TUN. Never fetches, elevates, writes or repairs. Supports `--json`; exits 1 on failures. |
-| `mio recover` | Reconcile an interrupted operation from pending evidence: restore the previous deployment, complete cleanup, or report unresolved ownership. Fix the cause reported by `doctor` first. On a clean system it reports nothing to recover. |
-
-Failed mutations recover automatically when they can. If recovery also fails,
-mio retains the evidence, and the error directs you to `mio doctor` first and
-`mio recover` after correcting the cause. A later mutation may also finish an
-unambiguous interruption. `status` and `doctor` only report pending recovery;
-they never mutate.
-
-### Automation
-
-Inspection commands accept `--json`: `status`, `doctor`, `provider list`,
-`provider current`, `provider show` and `config explain`. Each emits one JSON
-document on stdout, even for a completed unhealthy check. Human progress,
-errors and `--verbose` diagnostics go to stderr.
-
-Exit codes: `0` for success including warnings, `1` for operational failure
-(including stopped or unhealthy `status`, failed `doctor`, and a failed switch
-even when rollback succeeded), `2` for usage errors.
-
-## Scope and platform notes
-
-- **Platforms.** macOS and Linux. macOS manages system DNS through
-  `networksetup` when `dns.manage` is enabled (the default) and restores only
-  the recorded service. Linux v1 leaves system DNS alone. If an external change
-  replaced the recorded DNS value, mio preserves the newer value and warns.
-- **Privileges.** The seeded `base.yaml` enables TUN, so `start`, `restart`,
-  `stop` and a switch against a running process authenticate through `sudo` to
-  launch or signal a root mihomo. mio tries cached or NOPASSWD credentials
-  first, then authenticates on your terminal; without a terminal it fails
-  with guidance. A switch while stopped needs no elevation. Set
-  `tun.enable: false` in `base.yaml` to run entirely unprivileged. Preparation,
-  offline validation, `status` and `doctor` stay unprivileged.
-- **Upstream home ownership.** mio pre-creates directories it needs under the
-  shared upstream home as your user. `doctor` reports root-owned directories
-  that block writes without repairing them; fix legacy ownership once with
+- **macOS and Linux only.** macOS manages system DNS through `networksetup`
+  when enabled; Linux v1 makes no system DNS writes.
+- **Privileges.** TUN runtimes use `sudo` for process operations, trying cached
+  or NOPASSWD credentials first and the terminal second. Offline commands,
+  `status`, and `doctor` stay unprivileged. Set `tun.enable: false` for an
+  unprivileged runtime.
+- **Provider activation gates.** Some providers require enabling the
+  subscription on their website before their URL serves data (for example
+  401/403). `mio` reports that clearly, keeps any warm cache, and lets you
+  retry after activating.
+- **Upstream home.** Shared with mihomo. `mio doctor` reports root-owned
+  directories that block writes; repair them once with
   `sudo chown -R <user>:<group> <path>`.
-- **Provider refresh.** mihomo owns provider downloads and automatic refresh.
-  mio has no background updater and no live reload; cache age is advisory.
-  Imported fields are rebuilt on every start, restart and switch.
-- **Health.** Startup shares one deadline (20 seconds by default), waits for
-  controller and provider readiness, and runs probes through the intended
-  proxy endpoint. Critical failures prevent commit. A dashboard warning,
-  stale cache or inapplicable optional check does not.
 
 ## Documentation
 
-| Document | Contents |
-| --- | --- |
-| [GLOSSARY.md](GLOSSARY.md) | Canonical terms: selection, deployment, generation, owned process and more |
-| [docs/SPEC.md](docs/SPEC.md) | CLI contract, results and acceptance criteria |
-| [docs/configuration.md](docs/configuration.md) | Files, precedence, provider examples, import policy grammar and merge rules |
-| [docs/lifecycle.md](docs/lifecycle.md) | Durable state, activation protocol, privileges, health, DNS and recovery rules |
-| [docs/architecture.md](docs/architecture.md) | Package boundaries and internal interfaces |
-| [docs/migration.md](docs/migration.md) | Build/check commands and conversion/cutover notes |
-| [docs/phase-0-evidence.md](docs/phase-0-evidence.md) | Observed mihomo behavior behind the design |
+- [GLOSSARY.md](GLOSSARY.md) — canonical terms: selection, deployment,
+  generation, owned process, recovery, and more
+- [docs/configuration.md](docs/configuration.md) — files, precedence, provider
+  examples, import policy grammar, and merge rules
+- [docs/lifecycle.md](docs/lifecycle.md) — durable state, activation protocol,
+  privileges, health policy, DNS ownership, and recovery
+- [docs/SPEC.md](docs/SPEC.md) — CLI contract, results, and acceptance criteria
+- [docs/architecture.md](docs/architecture.md) — package boundaries and
+  internal interfaces
+- [docs/phase-0-evidence.md](docs/phase-0-evidence.md) — observed mihomo
+  behavior behind the design
 
 ## Development
 
 ```sh
-make build    # build ./bin/mio with version from git describe
+make build    # ./bin/mio with version from git describe
 make test     # go test ./...
 make vet      # go vet ./...
 make check    # test, vet, race tests
 ```
 
-Tests use fake process adapters, temporary directories and local HTTP servers;
-real TUN and DNS smoke tests belong on isolated machines. Direct `go build`,
-`go test`, `go vet` and `go test -race` commands work as well.
+Tests use fake adapters, temporary directories, and local HTTP servers. Real
+TUN and DNS smoke tests belong on isolated machines. Direct `go build`,
+`go test`, `go vet`, and `go test -race` work too.
