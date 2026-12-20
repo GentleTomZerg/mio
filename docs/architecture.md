@@ -1,9 +1,9 @@
 # Go architecture
 
-[CLI contract](SPEC.md) · [Decision record](../../docs/adr/0002-mio-go-rewrite.md)
+[CLI contract](SPEC.md) · Decision record: ADR 0002 (not included in this repository)
 
 Build one short-lived executable from the independent module
-`github.com/GentleTomZerg/.dotfiles/mihomo`. Favor maintainability, reliable
+`github.com/GentleTomZerg/mio`. Favor maintainability, reliable
 failure handling and fewer shell dependencies, in that order. Keep application
 policy visible in Go functions. Introduce packages when the first workflow
 needs them. The signatures below illustrate boundaries and may evolve during

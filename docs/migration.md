@@ -1,8 +1,8 @@
 # Implementing and migrating mio
 
-**Roadmap only.** The [shell README](../README.md) remains the operating guide
-until cutover. Track completed work against the [Go contract](SPEC.md). Run
-commands below from mihomo unless specified otherwise.
+**Migration roadmap.** See the [README](../README.md) for the operating guide.
+Track completed work against the [Go contract](SPEC.md). Run commands below
+from the repository root unless specified otherwise.
 
 ## Phase 0 — Verify external behavior
 
@@ -49,10 +49,9 @@ not use it.
 
 ## Incremental implementation
 
-Each phase should leave the old command usable. Keep `engine/go.mod` and
-the current `bin/mio` helper intact during development. Build the new CLI to
-a distinct output path. Invoke it by explicit path to bypass the shell function.
-Run shell tests separately while the nested engine module exists.
+Each phase built on the previous one. During migration, the old shell command
+stayed usable alongside the new CLI; the new CLI was built to its own output
+path and invoked explicitly to avoid shadowing.
 
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
@@ -65,27 +64,24 @@ Run shell tests separately while the nested engine module exists.
 | 7. Workflows | Health checks, switching, restart, rollback and recovery | Fake adapters fail each step including rollback. Verify deadline, warning-only success, idempotence, selected versus deployed provider and recovery after interrupted stop. |
 | 8. Release | Examples, Makefile, installation, docs and cutover | Complete the machine checklist below. Retire the old engine, shell helpers and obsolete tests only after replacement coverage passes. |
 
-Use [architecture](architecture.md) for package boundaries. Port behavioral
-cases from [Bats](../tests/) and [engine tests](../engine/). Preserve local
-fixtures for regression testing. Replace tests of private shell functions
-with Go tests of equivalent behavior. Use a stub process and local HTTP
-server for repeatable integration tests. Reserve real TUN and DNS smoke tests
-for isolated machines. Stubs cannot certify privileged behavior.
+Use [architecture](architecture.md) for package boundaries. Behavioral cases
+from the shell tests are covered by Go tests. Use a stub process and local
+HTTP server for repeatable integration tests. Reserve real TUN and DNS smoke
+tests for isolated machines. Stubs cannot certify privileged behavior.
 
-## Build and checks after the new module exists
+## Build and checks
 
 ```sh
-go build -o ./bin/mio-go ./cmd/mio
-go test ./...
-go vet ./...
-go test -race ./...
-./bin/mio-go version
+make build
+make test
+make vet
+make check
+./bin/mio version
 ```
 
-Run race checks on supported builders. Provide thin `make build`, `make test`,
-`make check` and `make install` targets. Keep direct Go commands usable.
-Install with `go install ./cmd/mio` once ready. Ensure the Go install directory
-is on PATH. Keep the installed binary distinct from the old local helper.
+Run race checks on supported builders. The thin `make` targets wrap direct Go
+commands, which remain usable. Install with `make install` or
+`go install ./cmd/mio`; ensure the Go install directory is on `PATH`.
 
 ## Converting user configuration
 

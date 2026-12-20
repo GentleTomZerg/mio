@@ -1,7 +1,7 @@
 # Mio Go CLI specification
 
-**Approved design · pending implementation.** For the working shell version, see
-[the current README](../README.md) and [shell specification](../SPEC.md).
+**Approved design · pending implementation.** See the [README](../README.md)
+for the current CLI overview and operating guide.
 
 Mio builds a runtime for one provider, controls one owned mihomo process and
 checks whether traffic can pass through it. It runs on macOS and Linux, exits
@@ -14,7 +14,7 @@ replaces the shell command surface without compatibility aliases.
 | Implement a command or choose an interface | [Architecture](architecture.md) |
 | Diagnose activation, DNS or rollback | [Lifecycle](lifecycle.md) |
 | Build, test or migrate a machine | [Migration](migration.md) |
-| Revisit the scope of the rewrite | [ADR 0002](../../docs/adr/0002-mio-go-rewrite.md) |
+| Revisit the scope of the rewrite | ADR 0002 (historical record, not included in this repository) |
 
 ## First use after installation
 
