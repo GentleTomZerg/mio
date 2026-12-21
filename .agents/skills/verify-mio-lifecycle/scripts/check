@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Run TLC on the mio lifecycle crash-safety model.
+# Usage: check [selection|process|all|self-test]
+set -uo pipefail
+
+SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SPEC_DIR="$SKILL_DIR/spec"
+JAR_NAME="tla2tools-1.7.4.jar"
+JAR_URL="https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+JAR_SHA="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+CACHE_DIR="${MIO_TLA_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/mio-tla}"
+JAR="$CACHE_DIR/$JAR_NAME"
+
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    return 1
+  fi
+}
+
+if ! command -v java >/dev/null 2>&1; then
+  echo "ERROR: java not found on PATH; TLC needs Java 11 or later." >&2
+  exit 2
+fi
+
+JAVA_MAJOR="$(java -version 2>&1 | awk -F'"' '/version/ {print $2; exit}' | awk -F. '{print $1}')"
+case "$JAVA_MAJOR" in
+  ''|*[!0-9]*)
+    echo "ERROR: could not determine Java version from: $(java -version 2>&1 | head -1)" >&2
+    exit 2
+    ;;
+esac
+if [ "$JAVA_MAJOR" -lt 11 ]; then
+  echo "ERROR: Java $JAVA_MAJOR is too old; TLC needs Java 11 or later." >&2
+  exit 2
+fi
+
+if [ ! -f "$JAR" ]; then
+  mkdir -p "$CACHE_DIR" || exit 2
+  TMP_JAR="$JAR.download.$$"
+  if ! curl -fsSL -o "$TMP_JAR" "$JAR_URL"; then
+    rm -f "$TMP_JAR"
+    echo "ERROR: failed to download $JAR_URL" >&2
+    exit 2
+  fi
+  if ! command -v shasum >/dev/null 2>&1 && ! command -v sha256sum >/dev/null 2>&1; then
+    rm -f "$TMP_JAR"
+    echo "ERROR: no shasum or sha256sum available to verify $JAR_NAME" >&2
+    exit 2
+  fi
+  GOT_SHA="$(sha256_of "$TMP_JAR")"
+  if [ "$GOT_SHA" != "$JAR_SHA" ]; then
+    rm -f "$TMP_JAR"
+    echo "ERROR: $JAR_NAME checksum is $GOT_SHA, want $JAR_SHA" >&2
+    exit 2
+  fi
+  mv "$TMP_JAR" "$JAR" || exit 2
+fi
+
+GOT_SHA="$(sha256_of "$JAR" 2>/dev/null || true)"
+if [ "$GOT_SHA" != "$JAR_SHA" ]; then
+  echo "ERROR: cached $JAR has checksum $GOT_SHA, want $JAR_SHA; remove it and rerun." >&2
+  exit 2
+fi
+
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/mio-lifecycle-tlc.XXXXXX")" || exit 2
+cleanup() { rm -rf "$TMP_ROOT"; }
+trap cleanup EXIT
+
+if [ "$#" -gt 0 ]; then
+  WHICH="$1"
+else
+  WHICH="all"
+fi
+case "$WHICH" in
+  selection|process|all|self-test) ;;
+  *) echo "Usage: check [selection|process|all|self-test]" >&2; exit 2 ;;
+esac
+
+REPO_ROOT="$(cd "$SKILL_DIR/../../.." && pwd)"
+SYNC_COMMIT="$(sed -n 's/^Sync commit: `\([0-9a-f][0-9a-f]*\)`.*/\1/p' "$SKILL_DIR/SKILL.md" | head -1)"
+COVERED_FILES=(
+  internal/app/activation.go
+  internal/app/recover.go
+  internal/app/mutation.go
+  internal/app/switch.go
+  internal/app/restart.go
+  internal/app/start.go
+  internal/app/stop.go
+  internal/state/state.go
+  internal/state/files.go
+  internal/mihomo/process.go
+)
+if [ -n "$SYNC_COMMIT" ] && command -v git >/dev/null 2>&1 && \
+   git -C "$REPO_ROOT" rev-parse --verify "$SYNC_COMMIT^{commit}" >/dev/null 2>&1; then
+  CHANGED="$(git -C "$REPO_ROOT" diff --name-only "$SYNC_COMMIT" -- "${COVERED_FILES[@]}")"
+  if [ -n "$CHANGED" ]; then
+    echo "NOTE: covered code differs from sync commit $SYNC_COMMIT; review the model and coverage table in SKILL.md before trusting this result:"
+    printf '%s\n' "$CHANGED" | sed 's/^/  /'
+  fi
+fi
+
+run_tlc() {
+  local dir="$1" cfg="$2" out="$3"
+  (cd "$dir" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
+      -workers 1 -fp 0 -lncheck final -seed 1 \
+      -config "$cfg" MioLifecycle.tla > "$out" 2>&1)
+}
+
+copy_spec() {
+  local dir="$1" cfg="$2"
+  mkdir -p "$dir"
+  cp "$SPEC_DIR/MioLifecycle.tla" "$dir/"
+  cp "$SPEC_DIR/$cfg" "$dir/$cfg"
+}
+
+FAILED=0
+ERRORED=0
+
+run_property() {
+  local name="$1" cfg="$2"
+  local dir="$TMP_ROOT/$name"
+  local out="$dir/tlc.out"
+  copy_spec "$dir" "$cfg"
+  run_tlc "$dir" "$cfg" "$out"
+  local rc=$?
+  if [ "$rc" -eq 0 ] && grep -q "No error has been found" "$out"; then
+    local summary
+    summary="$(grep -E '^[0-9]+ states generated' "$out" | tail -1)"
+    echo "PROPERTY $name: PASS${summary:+ ($summary)}"
+  elif grep -qE '^Error: Invariant .* is violated' "$out"; then
+    echo "PROPERTY $name: FAIL (invariant violated, TLC exit $rc)"
+    echo "----- TLC output for $name -----"
+    cat "$out"
+    echo "----- end TLC output for $name -----"
+    FAILED=1
+  else
+    echo "PROPERTY $name: ERROR (TLC exit $rc)"
+    echo "----- TLC output for $name -----"
+    cat "$out"
+    echo "----- end TLC output for $name -----"
+    ERRORED=1
+  fi
+}
+
+mutate() {
+  local file="$1" pattern="$2" replacement="$3"
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: python3 not found; cannot run mutation self-test." >&2
+    exit 2
+  fi
+  python3 - "$file" "$pattern" "$replacement" <<'PY'
+import sys
+path, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
+text = open(path).read()
+if old not in text:
+    sys.exit("mutation pattern not found in " + path)
+open(path, "w").write(text.replace(old, new, 1))
+PY
+}
+
+run_mutant() {
+  local name="$1" cfg="$2" pattern="$3" replacement="$4" expect="$5"
+  local dir="$TMP_ROOT/mutant-$name"
+  local out="$dir/tlc.out"
+  copy_spec "$dir" "$cfg"
+  mutate "$dir/MioLifecycle.tla" "$pattern" "$replacement" || { ERRORED=1; return; }
+  run_tlc "$dir" "$cfg" "$out"
+  local rc=$?
+  if grep -qF "Error: Invariant $expect is violated" "$out"; then
+    echo "MUTANT $name: CAUGHT ($expect violated, TLC exit $rc)"
+  elif [ "$rc" -eq 0 ] && grep -q "No error has been found" "$out"; then
+    echo "MUTANT $name: MISSED (mutant passed $expect)"
+    FAILED=1
+  else
+    echo "MUTANT $name: ERROR (TLC exit $rc)"
+    cat "$out"
+    ERRORED=1
+  fi
+}
+
+case "$WHICH" in
+  selection) run_property selection selection.cfg ;;
+  process)   run_property process process.cfg ;;
+  all)
+    run_property selection selection.cfg
+    run_property process process.cfg
+    ;;
+  self-test)
+    run_mutant selection selection.cfg \
+'SwitchSaveCommitting ==
+  /\ cli.pc = "saveCommitting"
+  /\ pending'"'"' = [pending EXCEPT !.phase = "committing"]
+  /\ cli'"'"' = [cli EXCEPT !.pc = "saveCommitState"]
+  /\ UNCHANGED <<rec, live, nextGen, nextPid>>' \
+'SwitchSaveCommitting ==
+  /\ cli.pc = "saveCommitting"
+  /\ pending'"'"' = [pending EXCEPT !.phase = "committing"]
+  /\ rec'"'"' = [rec EXCEPT !.selection = cli.target]
+  /\ cli'"'"' = [cli EXCEPT !.pc = "saveCommitState"]
+  /\ UNCHANGED <<live, nextGen, nextPid>>' \
+PendingSelectionSafe
+
+    run_mutant process process.cfg \
+'RecSavePrevious ==
+  /\ cli.pc = "recSavePrevious"
+  /\ rec'"'"' = [rec EXCEPT !.instance = cli.previousProc]
+  /\ cli'"'"' = [cli EXCEPT !.pc = "recClearRollback"]
+  /\ UNCHANGED <<pending, live, nextGen, nextPid>>' \
+'RecSavePrevious ==
+  /\ cli.pc = "recSavePrevious"
+  /\ cli'"'"' = [cli EXCEPT !.pc = "recClearRollback"]
+  /\ UNCHANGED <<rec, pending, live, nextGen, nextPid>>' \
+ProcessAccounting
+    ;;
+esac
+
+if [ "$ERRORED" -ne 0 ]; then
+  exit 2
+fi
+if [ "$FAILED" -ne 0 ]; then
+  exit 1
+fi
+exit 0

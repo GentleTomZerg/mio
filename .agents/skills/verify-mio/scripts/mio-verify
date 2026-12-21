@@ -1,0 +1,528 @@
+#!/usr/bin/env bash
+# Harness for verify-mio. Drives an isolated mio instance with local fixtures.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+TMPBASE="${TMPDIR:-/tmp}"
+TMPBASE="${TMPBASE%/}"
+ROOT="${MIO_VERIFY_ROOT:-$TMPBASE/mio-verify}"
+MIO_BIN="$REPO_ROOT/bin/mio"
+
+usage() {
+  cat <<'EOF'
+Usage: mio-verify <command> [options]
+
+Commands:
+  up [--run-id ID]             Build mio, scaffold an isolated run, start fixture server
+  doctor [--run DIR]           Check build, fixture, isolated paths, and `mio doctor`
+  capture [--run DIR] NAME -- <mio args...>
+                               Run mio, save stdout/stderr/exit/cmd under artifacts/NAME
+  down [--run DIR]             Stop the owned process and fixture server, remove scratch
+  where [--run DIR]            Print the run directory and artifact path
+  env [--run DIR]              Print export statements for the run (eval it)
+
+The default run is the one recorded in $MIO_VERIFY_ROOT/current.
+Set MIO_VERIFY_ROOT to move both scratch and artifacts elsewhere.
+EOF
+}
+
+resolve_run() {
+  local explicit="${1:-}"
+  if [ -n "$explicit" ]; then
+    printf '%s\n' "$explicit"
+    return
+  fi
+  if [ -n "${MIO_VERIFY_RUN:-}" ]; then
+    printf '%s\n' "$MIO_VERIFY_RUN"
+    return
+  fi
+  if [ -f "$ROOT/current" ]; then
+    cat "$ROOT/current"
+    return
+  fi
+  echo "mio-verify: no run found; run 'mio-verify up' first" >&2
+  exit 1
+}
+
+load_run() {
+  local run="$1"
+  if [ ! -f "$run/env.sh" ]; then
+    echo "mio-verify: $run is not a mio-verify run" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC1090
+  . "$run/env.sh"
+}
+
+free_ports() {
+  python3 - "$1" <<'PY'
+import socket, sys
+count = int(sys.argv[1])
+ports = []
+socks = []
+for _ in range(count):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    ports.append(s.getsockname()[1])
+    socks.append(s)
+for s in socks:
+    s.close()
+print(" ".join(str(p) for p in ports))
+PY
+}
+
+cmd_up() {
+  local run_id=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --run-id) run_id="${2:-}"; shift 2 ;;
+      *) echo "mio-verify up: unknown argument $1" >&2; exit 2 ;;
+    esac
+  done
+  if [ -z "$run_id" ]; then
+    run_id="$(date +%Y%m%d-%H%M%S)-$$"
+  fi
+
+  mkdir -p "$ROOT"
+  local run="$ROOT/$run_id"
+  if [ -e "$run" ]; then
+    echo "mio-verify up: run already exists: $run" >&2
+    exit 1
+  fi
+  local scratch="$run/scratch"
+  local artifacts="$run/artifacts"
+  local cfg="$scratch/config"
+  local state="$scratch/state"
+  local home="$scratch/home"
+  local upstream="$home/.config/mihomo"
+  local www="$scratch/www"
+
+  missing=""
+  command -v mihomo >/dev/null 2>&1 || missing="$missing mihomo"
+  command -v python3 >/dev/null 2>&1 || missing="$missing python3"
+  command -v curl >/dev/null 2>&1 || missing="$missing curl"
+  command -v make >/dev/null 2>&1 || missing="$missing make"
+  if [ -n "$missing" ]; then
+    echo "mio-verify up: missing required tools:$missing" >&2
+    exit 1
+  fi
+
+  mkdir -p "$cfg" "$state" "$upstream/proxy_providers" "$www" "$artifacts"
+  chmod 700 "$run" "$scratch" "$cfg" "$state" "$home" "$home/.config" "$upstream" "$upstream/proxy_providers" "$www"
+
+  echo "mio-verify: building mio"
+  (cd "$REPO_ROOT" && make build) || {
+    echo "mio-verify up: build failed" >&2
+    rm -rf "$run"
+    exit 1
+  }
+
+  local ports
+  ports="$(free_ports 3)"
+  read -r mixed_port controller_port http_port <<<"$ports"
+  local mihomo_path mihomo_version
+  mihomo_path="$(command -v mihomo)"
+  mihomo_version="$(mihomo -v 2>&1 | head -1)"
+
+  cat >"$www/work.yaml" <<'EOF'
+proxies:
+  - name: local-direct
+    type: direct
+    udp: true
+hosts:
+  verify.internal: 127.0.0.1
+EOF
+  cat >"$www/travel.yaml" <<'EOF'
+proxies:
+  - name: travel-direct
+    type: direct
+    udp: true
+EOF
+  printf 'ok\n' >"$www/ok"
+
+  cat >"$cfg/mio.yaml" <<EOF
+mihomo:
+  binary: $mihomo_path
+  home: $upstream
+health:
+  startup-timeout: 20s
+  probe-timeout: 3s
+  probes:
+    - http://127.0.0.1:$http_port/ok
+dns:
+  manage: false
+EOF
+  cat >"$cfg/base.yaml" <<EOF
+proxy-providers: {}
+proxies: []
+mixed-port: $mixed_port
+external-controller: 127.0.0.1:$controller_port
+tun:
+  enable: false
+dns:
+  enable: false
+proxy-groups: []
+rules:
+  - MATCH,DIRECT
+EOF
+  cat >"$cfg/providers.yaml" <<EOF
+proxy-providers:
+  work:
+    type: http
+    url: http://127.0.0.1:$http_port/work.yaml
+    path: ./proxy_providers/work.yaml
+    interval: 3600
+    x-mio:
+      import:
+        hosts: merge
+  travel:
+    type: http
+    url: http://127.0.0.1:$http_port/travel.yaml
+    path: ./proxy_providers/travel.yaml
+    interval: 3600
+EOF
+  chmod 600 "$cfg/mio.yaml" "$cfg/base.yaml" "$cfg/providers.yaml"
+
+  nohup python3 -m http.server "$http_port" --bind 127.0.0.1 --directory "$www" \
+    >"$run/fixture.log" 2>&1 &
+  local fixture_pid=$!
+  printf '%s\n' "$fixture_pid" >"$run/fixture.pid"
+
+  local ok=""
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if curl -fsS --max-time 1 "http://127.0.0.1:$http_port/ok" >/dev/null 2>&1; then
+      ok=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [ -z "$ok" ]; then
+    echo "mio-verify up: fixture server failed to start on port $http_port" >&2
+    cat "$run/fixture.log" >&2 || true
+    kill "$fixture_pid" 2>/dev/null || true
+    rm -rf "$run"
+    exit 1
+  fi
+
+  cat >"$run/env.sh" <<EOF
+export RUN_DIR='$run'
+export SCRATCH_DIR='$scratch'
+export ARTIFACTS_DIR='$artifacts'
+export CONFIG_DIR='$cfg'
+export STATE_DIR='$state'
+export UPSTREAM_HOME='$upstream'
+export MIXED_PORT='$mixed_port'
+export CONTROLLER_PORT='$controller_port'
+export HTTP_PORT='$http_port'
+export FIXTURE_PID='$fixture_pid'
+export MIO_BIN='$MIO_BIN'
+export REPO_ROOT='$REPO_ROOT'
+export MIO_CONFIG_DIR='$cfg'
+export MIO_STATE_DIR='$state'
+EOF
+
+  {
+    echo "run_id: $run_id"
+    echo "run_dir: $run"
+    echo "artifacts: $artifacts"
+    echo "mio_version: $("$MIO_BIN" version)"
+    echo "mihomo_binary: $mihomo_path"
+    echo "mihomo_version: $mihomo_version"
+    echo "mixed_port: $mixed_port"
+    echo "controller_port: $controller_port"
+    echo "fixture_http_port: $http_port"
+    echo "fixture_pid: $fixture_pid"
+    echo "started_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  } >"$artifacts/manifest.txt"
+
+  printf '%s\n' "$run" >"$ROOT/current"
+  cat <<EOF
+READY
+run_dir=$run
+artifacts=$artifacts
+MIO_CONFIG_DIR=$cfg
+MIO_STATE_DIR=$state
+mixed_port=$mixed_port
+fixture_http_port=$http_port
+EOF
+}
+
+cmd_doctor() {
+  local run
+  run="$(resolve_run "${1:-}")"
+  load_run "$run"
+  local out="$ARTIFACTS_DIR/doctor"
+  mkdir -p "$out"
+
+  local failures=0
+  local build_version repo_version
+  build_version="$("$MIO_BIN" version)"
+  repo_version="$(cd "$REPO_ROOT" && git describe --tags --always --dirty)"
+  printf 'build=%s repo=%s\n' "$build_version" "$repo_version" >"$out/build.txt"
+  if [ "$build_version" != "$repo_version" ]; then
+    echo "doctor: build version $build_version does not match repo $repo_version" >&2
+    failures=1
+  fi
+
+  if [ ! -f "$run/fixture.pid" ] || ! kill -0 "$(cat "$run/fixture.pid")" 2>/dev/null; then
+    echo "doctor: fixture HTTP server is not running" >&2
+    failures=1
+  elif ! curl -fsS --max-time 2 "http://127.0.0.1:$HTTP_PORT/work.yaml" >"$out/fixture-work.yaml" 2>"$out/fixture.err"; then
+    echo "doctor: fixture HTTP server on $HTTP_PORT is unreachable" >&2
+    failures=1
+  fi
+  curl -fsS --max-time 2 "http://127.0.0.1:$HTTP_PORT/ok" >"$out/fixture-ok.txt" 2>/dev/null || {
+    echo "doctor: fixture probe endpoint unreachable" >&2
+    failures=1
+  }
+
+  case "$CONFIG_DIR" in
+    "$SCRATCH_DIR"/*) ;;
+    *) echo "doctor: config dir $CONFIG_DIR is outside run scratch; refusing to drive shared config" >&2; failures=1 ;;
+  esac
+  case "$STATE_DIR" in
+    "$SCRATCH_DIR"/*) ;;
+    *) echo "doctor: state dir $STATE_DIR is outside run scratch; refusing to drive shared state" >&2; failures=1 ;;
+  esac
+
+  local code=0
+  set +e
+  "$MIO_BIN" --config-dir "$CONFIG_DIR" doctor --json \
+    >"$out/doctor.json" 2>"$out/doctor.err"
+  code=$?
+  set -e
+  printf '%s\n' "$code" >"$out/doctor.exit"
+  if [ "$code" -ne 0 ]; then
+    echo "doctor: 'mio doctor' exited $code" >&2
+    failures=1
+  else
+    python3 - "$out/doctor.json" "$STATE_DIR/state.json" <<'PY' || failures=1
+import json, os, sys
+data = json.load(open(sys.argv[1]))
+checks = {c["name"]: c["status"] for c in data.get("checks", [])}
+required_pass = ["binary", "paths", "permissions", "conflicts", "recovery"]
+bad = [name for name in required_pass if checks.get(name) != "pass"]
+selected = ""
+if os.path.exists(sys.argv[2]):
+    try:
+        selected = json.load(open(sys.argv[2])).get("selected_provider", "")
+    except Exception:
+        selected = ""
+allowed_policy = ("pass",) if selected else ("pass", "warning")
+if checks.get("policy") not in allowed_policy:
+    bad.append("policy")
+if bad:
+    print("doctor: unexpected check statuses for", bad, file=sys.stderr)
+    print(checks, file=sys.stderr)
+    sys.exit(1)
+for name in ["dns", "tun"]:
+    if checks.get(name) not in ("info", "pass"):
+        print(f"doctor: {name} check is {checks.get(name)}", file=sys.stderr)
+        sys.exit(1)
+if checks.get("cache") not in ("pass", "warning", "info"):
+    print("doctor: cache check is", checks.get("cache"), file=sys.stderr)
+    sys.exit(1)
+PY
+  fi
+
+  # If a deployment is running, verify the controller port is owned by the
+  # process mio reports, not by an unrelated listener.
+  local status_code=0
+  set +e
+  "$MIO_BIN" --config-dir "$CONFIG_DIR" status --json \
+    >"$out/status.json" 2>"$out/status.err"
+  status_code=$?
+  set -e
+  printf '%s\n' "$status_code" >"$out/status.exit"
+  local running_pid
+  running_pid="$(python3 - "$out/status.json" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except Exception:
+    print("")
+    raise SystemExit(0)
+print(data.get("pid", "") if data.get("running") else "")
+PY
+)"
+  if [ -n "$running_pid" ]; then
+    if ! kill -0 "$running_pid" 2>/dev/null; then
+      echo "doctor: status reports pid $running_pid but it is not alive" >&2
+      failures=1
+    elif command -v lsof >/dev/null 2>&1; then
+      local owner
+      owner="$(lsof -nP -iTCP:"$CONTROLLER_PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)"
+      if [ "$owner" != "$running_pid" ]; then
+        echo "doctor: controller port $CONTROLLER_PORT owned by '${owner:-none}', expected $running_pid" >&2
+        failures=1
+      fi
+    fi
+  fi
+
+  local hist="$out/history/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  mkdir -p "$hist"
+  cp "$out/doctor.json" "$out/doctor.exit" "$out/doctor.err" "$hist/" 2>/dev/null || true
+  cp "$out/status.json" "$out/status.exit" "$out/status.err" "$hist/" 2>/dev/null || true
+
+  if [ "$failures" -ne 0 ]; then
+    echo "DOCTOR FAILED (details in $out)" >&2
+    exit 1
+  fi
+  echo "DOCTOR OK ($out)"
+}
+
+cmd_capture() {
+  local run=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --run) run="${2:-}"; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  run="$(resolve_run "$run")"
+  load_run "$run"
+  local name="${1:-}"
+  if [ -z "$name" ]; then
+    echo "mio-verify capture: missing artifact name" >&2
+    exit 2
+  fi
+  shift
+  if [ "${1:-}" = "--" ]; then shift; fi
+
+  local dir="$ARTIFACTS_DIR/$name"
+  mkdir -p "$dir"
+  {
+    printf '%q ' "$MIO_BIN" --config-dir "$CONFIG_DIR" "$@"
+    printf '\n'
+  } >"$dir/cmd.txt"
+
+  local code=0
+  set +e
+  "$MIO_BIN" --config-dir "$CONFIG_DIR" "$@" >"$dir/stdout.txt" 2>"$dir/stderr.txt"
+  code=$?
+  set -e
+  printf '%s\n' "$code" >"$dir/exit.txt"
+  printf 'exit=%s artifact=%s\n' "$code" "$dir"
+  exit "$code"
+}
+
+cmd_where() {
+  local run
+  run="$(resolve_run "${1:-}")"
+  load_run "$run"
+  echo "run_dir=$RUN_DIR"
+  echo "artifacts=$ARTIFACTS_DIR"
+}
+
+cmd_env() {
+  local run
+  run="$(resolve_run "${1:-}")"
+  cat "$run/env.sh"
+}
+
+cmd_down() {
+  local run
+  run="$(resolve_run "${1:-}")"
+  load_run "$run"
+  local out="$ARTIFACTS_DIR/cleanup"
+  mkdir -p "$out"
+  local failures=0
+
+  local code=0
+  set +e
+  "$MIO_BIN" --config-dir "$CONFIG_DIR" stop \
+    >"$out/stop.stdout" 2>"$out/stop.stderr"
+  code=$?
+  set -e
+  printf '%s\n' "$code" >"$out/stop.exit"
+  if [ "$code" -ne 0 ]; then
+    echo "cleanup: 'mio stop' exited $code" >&2
+    failures=1
+  fi
+
+  local status_code=0
+  set +e
+  "$MIO_BIN" --config-dir "$CONFIG_DIR" status --json \
+    >"$out/status.json" 2>"$out/status.err"
+  status_code=$?
+  set -e
+  printf '%s\n' "$status_code" >"$out/status.exit"
+
+  local still_running
+  still_running="$(python3 - "$out/status.json" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except Exception:
+    print("")
+    raise SystemExit(0)
+print("yes" if data.get("running") else "no")
+PY
+)"
+  if [ "$still_running" = "yes" ]; then
+    echo "cleanup: owned process is still running; leaving scratch for inspection" >&2
+    failures=1
+  fi
+
+  local fixture_pid=""
+  if [ -f "$run/fixture.pid" ]; then
+    fixture_pid="$(cat "$run/fixture.pid")"
+    if kill -0 "$fixture_pid" 2>/dev/null; then
+      kill "$fixture_pid" 2>/dev/null || true
+      local i
+      for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        kill -0 "$fixture_pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      if kill -0 "$fixture_pid" 2>/dev/null; then
+        kill -9 "$fixture_pid" 2>/dev/null || true
+      fi
+    fi
+  fi
+
+  if [ "$failures" -eq 0 ]; then
+    rm -rf "$SCRATCH_DIR"
+  fi
+  if [ -d "$ARTIFACTS_DIR" ]; then
+    echo "artifacts preserved: $ARTIFACTS_DIR"
+  else
+    echo "cleanup: artifacts directory missing: $ARTIFACTS_DIR" >&2
+    failures=1
+  fi
+  exit "$failures"
+}
+
+if [ $# -eq 0 ]; then
+  usage
+  exit 2
+fi
+sub="$1"
+shift
+case "$sub" in
+  up) cmd_up "$@" ;;
+  doctor)
+    run_arg=""
+    if [ "${1:-}" = "--run" ]; then run_arg="${2:-}"; shift 2; fi
+    cmd_doctor "$run_arg"
+    ;;
+  capture) cmd_capture "$@" ;;
+  down)
+    run_arg=""
+    if [ "${1:-}" = "--run" ]; then run_arg="${2:-}"; shift 2; fi
+    cmd_down "$run_arg"
+    ;;
+  where)
+    run_arg=""
+    if [ "${1:-}" = "--run" ]; then run_arg="${2:-}"; shift 2; fi
+    cmd_where "$run_arg"
+    ;;
+  env)
+    run_arg=""
+    if [ "${1:-}" = "--run" ]; then run_arg="${2:-}"; shift 2; fi
+    cmd_env "$run_arg"
+    ;;
+  help|-h|--help) usage ;;
+  *) echo "mio-verify: unknown command $sub" >&2; usage >&2; exit 2 ;;
+esac
