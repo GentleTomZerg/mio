@@ -91,12 +91,12 @@ Covered code and the model actions that mirror it:
 | `internal/state/state.go:77` `Save`, `:115` `SavePending`, `:133` `ClearPending`, `internal/state/files.go` `writeAtomic`/`ListGenerations` | every `*Save*`, `*Persist*`, `*Clear*` action; atomic file replace is one model step |
 | `internal/mihomo/process.go:112` `Launch`, `:269` `LocateAll`, `:400` `Stop`, `internal/platform/process_args_*.go` `ListCommandLines` | `SwitchLaunchCandidate`, `StopPrevious`, `Stop`, `Discoverable(p)` runtime-path lookup, `Crash` leaves live processes intact |
 
-Sync commit: `da4d994131f08ae57163242fdce97c0e1a58feb8`.
+Sync commit: `6065fdae26ab96dceadb2c25cfd1500ac24b23cd`.
 
 Before trusting this verification on another commit, run:
 
 ```sh
-git diff da4d994131f08ae57163242fdce97c0e1a58feb8..HEAD -- \
+git diff 6065fdae26ab96dceadb2c25cfd1500ac24b23cd..HEAD -- \
   internal/app/activation.go internal/app/cleanup.go internal/app/doctor.go \
   internal/app/mutation.go internal/app/switch.go internal/app/restart.go \
   internal/app/start.go internal/app/stop.go internal/app/status.go \
