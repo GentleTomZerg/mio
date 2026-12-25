@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GentleTomZerg/mio/internal/config"
 	"github.com/GentleTomZerg/mio/internal/mihomo"
 	"github.com/GentleTomZerg/mio/internal/platform"
 	"github.com/GentleTomZerg/mio/internal/state"
@@ -167,7 +168,7 @@ func restoreLiveGenerationDirs(t *testing.T, f *appFixture, tracker *liveTracker
 	}
 }
 
-func verifyCrashCleanupWithStop(t *testing.T, setup func() (*appFixture, *liveTracker), op func(*App) error, label string) {
+func verifyCrashCleanupWithStop(t *testing.T, setup func() (*appFixture, *liveTracker), op func(*App) error, label string, assertClean func(*appFixture)) {
 	t.Helper()
 	counts := make(map[string]int)
 	runCrashWrites(t, setup, op, counts)
@@ -204,6 +205,9 @@ func verifyCrashCleanupWithStop(t *testing.T, setup func() (*appFixture, *liveTr
 				if loaded.Instance != nil {
 					t.Errorf("%s crash %s#%d after=%v state instance not cleared: %#v", label, kind, count, after, loaded.Instance)
 				}
+				if assertClean != nil {
+					assertClean(f)
+				}
 				// A clean start after cleanup owns exactly one process, never a duplicate.
 				startApp := f.app()
 				if _, err := startApp.StartDetailed(context.Background(), StartOptions{}); err != nil {
@@ -216,6 +220,9 @@ func verifyCrashCleanupWithStop(t *testing.T, setup func() (*appFixture, *liveTr
 				}
 				if len(tracker.live) != 0 {
 					t.Errorf("%s crash %s#%d after=%v final stop left live processes", label, kind, count, after)
+				}
+				if assertClean != nil {
+					assertClean(f)
 				}
 			}
 		}
@@ -231,7 +238,7 @@ func TestCrashDuringMutationIsCleanedByDoctorAndStopWithoutDuplicates(t *testing
 		}, func(a *App) error {
 			_, err := a.SwitchDetailed(context.Background(), "travel")
 			return err
-		}, "running switch")
+		}, "running switch", nil)
 	})
 
 	t.Run("stopped start", func(t *testing.T) {
@@ -242,7 +249,7 @@ func TestCrashDuringMutationIsCleanedByDoctorAndStopWithoutDuplicates(t *testing
 		}, func(a *App) error {
 			_, err := a.StartDetailed(context.Background(), StartOptions{})
 			return err
-		}, "stopped start")
+		}, "stopped start", nil)
 	})
 
 	t.Run("running restart", func(t *testing.T) {
@@ -253,7 +260,18 @@ func TestCrashDuringMutationIsCleanedByDoctorAndStopWithoutDuplicates(t *testing
 		}, func(a *App) error {
 			_, err := a.RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
 			return err
-		}, "running restart")
+		}, "running restart", nil)
+	})
+
+	t.Run("stopped switch", func(t *testing.T) {
+		verifyCrashCleanupWithStop(t, func() (*appFixture, *liveTracker) {
+			f := newSwitchFixture(t)
+			saveRecord(t, f, state.Record{Version: state.Version, SelectedProvider: "work"})
+			return f, attachLiveTracker(f)
+		}, func(a *App) error {
+			_, err := a.SwitchDetailed(context.Background(), "travel")
+			return err
+		}, "stopped switch", nil)
 	})
 }
 
@@ -341,4 +359,54 @@ func TestCrashDuringManagedDNSStartRestoresDNSOnStop(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestCrashDuringManagedDNSReplacementsAndStopRestoreDNS(t *testing.T) {
+	original := platform.AutomaticDNS()
+	applied := platform.ExplicitDNS("198.18.0.2")
+	var dns *fakeDNS
+
+	setupRunning := func(applyBefore bool) func() (*appFixture, *liveTracker) {
+		return func() (*appFixture, *liveTracker) {
+			f := newSwitchFixture(t)
+			dns = newFakeDNS("Wi-Fi", map[string]platform.DNSConfig{"Wi-Fi": original})
+			if applyBefore {
+				dns.values["Wi-Fi"] = applied
+			}
+			f.dns = dns
+			f.prefs.DNS = config.DNSPreferences{Manage: true, NetworkService: "auto", Server: "198.18.0.2"}
+			_, oldInst := saveRunningWork(t, f)
+			if applyBefore {
+				if err := state.SaveDNS(f.paths.StateDir, state.DNSRecord{
+					Version:  state.Version,
+					Service:  "Wi-Fi",
+					Original: stateDNSValue(original),
+					Applied:  stateDNSValue(applied),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return f, attachLiveTracker(f, oldInst)
+		}
+	}
+	assertDNSRestored := func(f *appFixture) {
+		t.Helper()
+		assertDNSValue(t, dns.values["Wi-Fi"], original)
+		if _, exists, err := state.LoadDNS(f.paths.StateDir); err != nil || exists {
+			t.Errorf("dns.json exists=%v err=%v after cleanup, want cleared", exists, err)
+		}
+	}
+
+	verifyCrashCleanupWithStop(t, setupRunning(false), func(a *App) error {
+		_, err := a.SwitchDetailed(context.Background(), "travel")
+		return err
+	}, "managed DNS switch", assertDNSRestored)
+	verifyCrashCleanupWithStop(t, setupRunning(false), func(a *App) error {
+		_, err := a.RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
+		return err
+	}, "managed DNS restart", assertDNSRestored)
+	verifyCrashCleanupWithStop(t, setupRunning(true), func(a *App) error {
+		_, err := a.StopDetailed(context.Background())
+		return err
+	}, "managed DNS stop", assertDNSRestored)
 }

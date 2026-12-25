@@ -4,15 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/GentleTomZerg/mio/internal/app"
-	"github.com/GentleTomZerg/mio/internal/config"
 	"github.com/GentleTomZerg/mio/internal/health"
 )
 
@@ -128,22 +125,7 @@ func (c *cli) stop(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	catalog, catalogErr := config.LoadProviders(filepath.Join(paths.ConfigDir, "providers.yaml"))
-	if catalogErr != nil {
-		catalog = config.Catalog{}
-	}
-	prefs, prefsErr := config.LoadPreferences(filepath.Join(paths.ConfigDir, "mio.yaml"), config.PreferencesOptions{
-		HomeDir:    c.homeDir,
-		WorkingDir: c.workingDir,
-		GOOS:       runtime.GOOS,
-	})
-	if prefsErr != nil {
-		prefs = config.DefaultPreferencesFor(config.PreferencesOptions{
-			HomeDir:    c.homeDir,
-			WorkingDir: c.workingDir,
-			GOOS:       runtime.GOOS,
-		})
-	}
+	catalog, prefs, _, _ := c.loadConfigTolerant(paths)
 	a := app.New(paths, catalog, prefs)
 	result, err := a.StopDetailed(ctx)
 	if err != nil {

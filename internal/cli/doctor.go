@@ -4,13 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"path/filepath"
-	"runtime"
 
 	"github.com/spf13/cobra"
 
 	"github.com/GentleTomZerg/mio/internal/app"
-	"github.com/GentleTomZerg/mio/internal/config"
 	"github.com/GentleTomZerg/mio/internal/health"
 )
 
@@ -33,19 +30,7 @@ func (c *cli) doctor(ctx context.Context, out io.Writer, asJSON bool) error {
 	if err != nil {
 		return err
 	}
-	prefsOptions := config.PreferencesOptions{
-		HomeDir:    c.homeDir,
-		WorkingDir: c.workingDir,
-		GOOS:       runtime.GOOS,
-	}
-	prefs, prefsErr := config.LoadPreferences(filepath.Join(paths.ConfigDir, "mio.yaml"), prefsOptions)
-	if prefsErr != nil {
-		prefs = config.DefaultPreferencesFor(prefsOptions)
-	}
-	catalog, providersErr := config.LoadProviders(filepath.Join(paths.ConfigDir, "providers.yaml"))
-	if providersErr != nil {
-		catalog = config.Catalog{}
-	}
+	catalog, prefs, providersErr, prefsErr := c.loadConfigTolerant(paths)
 	a := app.New(paths, catalog, prefs)
 	report := a.Doctor(ctx, app.DoctorOptions{
 		PreferencesError: prefsErr,

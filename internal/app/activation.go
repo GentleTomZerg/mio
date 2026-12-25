@@ -180,7 +180,7 @@ func failedActivationError(req activationRequest, step string, cause error, outc
 		err = fmt.Errorf("%w; %s", err, strings.Join(cleanup.warnings, "; "))
 	}
 	if cleanup.err != nil {
-		err = fmt.Errorf("%w; cleanup incomplete: %v; interrupted evidence retained; run 'mio doctor' then 'mio stop'", err, cleanup.err)
+		err = fmt.Errorf("%w; cleanup incomplete: %w; interrupted evidence retained; run 'mio doctor' then 'mio stop'", err, cleanup.err)
 	}
 	return err
 }
@@ -188,44 +188,56 @@ func failedActivationError(req activationRequest, step string, cause error, outc
 // cleanupFailedActivation cleans only the artifacts this invocation touched:
 // the candidate it launched and DNS ownership it changed. It never relaunches
 // the previous deployment.
+// failActivation runs shared live-failure cleanup and builds the reported
+// error without relaunching the previous deployment.
+func (a *App) failActivation(ctx context.Context, req activationRequest, candGeneration string, launched *mihomo.Instance, cleanupCandidate *bool, step string, cause error) error {
+	cleanup := a.cleanupFailedActivation(ctx, req, candGeneration, launched, req.Replace)
+	if cleanup.err != nil && cleanupCandidate != nil {
+		*cleanupCandidate = false
+	}
+	outcome := failedStartOutcome()
+	if req.Replace {
+		outcome = stoppedAfterReplacementOutcome(req)
+	}
+	return failedActivationError(req, step, cause, outcome, cleanup)
+}
+
 func (a *App) cleanupFailedActivation(ctx context.Context, req activationRequest, candGeneration string, launched *mihomo.Instance, previousStopped bool) activationCleanup {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.cleanupTimeout())
 	defer cancel()
 	var cleanup activationCleanup
-	var problems []string
+	var problems []error
 
 	if launched != nil {
 		if err := a.Process.Stop(cleanupCtx, *launched); err != nil && !errors.Is(err, mihomo.ErrProcessExited) {
-			problems = append(problems, fmt.Sprintf("stop candidate provider %s (generation %s): %v", req.Provider.Name, candGeneration, err))
+			problems = append(problems, fmt.Errorf("stop candidate provider %s (generation %s): %w", req.Provider.Name, candGeneration, err))
 		}
 	}
 
 	dnsWarnings, dnsErr := a.reconcileRecordedDNS(cleanupCtx)
 	cleanup.warnings = append(cleanup.warnings, dnsWarnings...)
 	if dnsErr != nil {
-		problems = append(problems, fmt.Sprintf("restore managed DNS: %v", dnsErr))
+		problems = append(problems, fmt.Errorf("restore managed DNS: %w", dnsErr))
 	}
 
 	if previousStopped {
 		record, err := state.Load(a.Paths.StateDir)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("read state after stopped previous: %v", err))
+			problems = append(problems, fmt.Errorf("read state after stopped previous: %w", err))
 		} else if record.Instance != nil {
 			record.Instance = nil
 			if err := a.saveState(record); err != nil {
-				problems = append(problems, fmt.Sprintf("clear stale recorded instance: %v", err))
+				problems = append(problems, fmt.Errorf("clear stale recorded instance: %w", err))
 			}
 		}
 	}
 
 	if len(problems) == 0 {
 		if err := a.clearPendingState(); err != nil {
-			problems = append(problems, fmt.Sprintf("clear interrupted evidence: %v", err))
+			problems = append(problems, fmt.Errorf("clear interrupted evidence: %w", err))
 		}
 	}
-	if len(problems) > 0 {
-		cleanup.err = fmt.Errorf("%s", strings.Join(problems, "; "))
-	}
+	cleanup.err = joinErrors(problems)
 	return cleanup
 }
 
@@ -344,11 +356,7 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 				outcome := fmt.Sprintf("previous provider %s (generation %s) is still running unchanged", displayProvider(req.Previous.Provider), req.Previous.Generation)
 				return activationResult{}, failedActivationError(req, "activation", stopCause, outcome, activationCleanup{})
 			case errors.Is(checkErr, mihomo.ErrProcessExited):
-				cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, nil, true)
-				if cleanup.err != nil {
-					cleanupCandidate = false
-				}
-				return activationResult{}, failedActivationError(req, "activation", stopCause, stoppedAfterReplacementOutcome(req), cleanup)
+				return activationResult{}, a.failActivation(ctx, req, cand.generation, nil, &cleanupCandidate, "activation", stopCause)
 			default:
 				cleanupCandidate = false
 				warnings, dnsErr := a.bestEffortDNSRestore(ctx)
@@ -366,11 +374,7 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	if err := a.savePending(pending); err != nil {
 		cause := fmt.Errorf("persist launch evidence: %w", err)
 		if req.Replace {
-			cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, nil, true)
-			if cleanup.err != nil {
-				cleanupCandidate = false
-			}
-			return activationResult{}, failedActivationError(req, "activation", cause, stoppedAfterReplacementOutcome(req), cleanup)
+			return activationResult{}, a.failActivation(ctx, req, cand.generation, nil, &cleanupCandidate, "activation", cause)
 		}
 		clearPending()
 		if usesOperationFailureReport(req) {
@@ -383,11 +387,7 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	if err != nil {
 		cause := fmt.Errorf("launch provider %s: %w", req.Provider.Name, err)
 		if req.Replace {
-			cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, nil, true)
-			if cleanup.err != nil {
-				cleanupCandidate = false
-			}
-			return activationResult{}, failedActivationError(req, "activation", cause, stoppedAfterReplacementOutcome(req), cleanup)
+			return activationResult{}, a.failActivation(ctx, req, cand.generation, nil, &cleanupCandidate, "activation", cause)
 		}
 		clearPending()
 		if usesOperationFailureReport(req) {
@@ -400,56 +400,24 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	pending.Instance = instanceToState(inst)
 	if err := a.savePending(pending); err != nil {
 		cause := fmt.Errorf("persist candidate identity: %w", err)
-		cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, &inst, req.Replace)
-		if cleanup.err != nil {
-			cleanupCandidate = false
-		}
-		outcome := failedStartOutcome()
-		if req.Replace {
-			outcome = stoppedAfterReplacementOutcome(req)
-		}
-		return activationResult{}, failedActivationError(req, "activation", cause, outcome, cleanup)
+		return activationResult{}, a.failActivation(ctx, req, cand.generation, &inst, &cleanupCandidate, "activation", cause)
 	}
 
 	verification := a.verifyCandidate(ctx, cand, inst)
 	if verification.failure != nil {
-		cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, &inst, req.Replace)
-		if cleanup.err != nil {
-			cleanupCandidate = false
-		}
-		outcome := failedStartOutcome()
-		if req.Replace {
-			outcome = stoppedAfterReplacementOutcome(req)
-		}
-		return activationResult{}, failedActivationError(req, "activation", verification.failure, outcome, cleanup)
+		return activationResult{}, a.failActivation(ctx, req, cand.generation, &inst, &cleanupCandidate, "activation", verification.failure)
 	}
 
 	pending.Phase = "committing"
 	if err := a.savePending(pending); err != nil {
 		cause := fmt.Errorf("persist commit evidence: %w", err)
-		cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, &inst, req.Replace)
-		if cleanup.err != nil {
-			cleanupCandidate = false
-		}
-		outcome := failedStartOutcome()
-		if req.Replace {
-			outcome = stoppedAfterReplacementOutcome(req)
-		}
-		return activationResult{}, failedActivationError(req, "commit", cause, outcome, cleanup)
+		return activationResult{}, a.failActivation(ctx, req, cand.generation, &inst, &cleanupCandidate, "commit", cause)
 	}
 
 	newRecord := buildCommittedRecord(req, cand.generation, &inst)
 	if err := a.saveState(newRecord); err != nil {
 		cause := fmt.Errorf("commit deployment state: %w", err)
-		cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, &inst, req.Replace)
-		if cleanup.err != nil {
-			cleanupCandidate = false
-		}
-		outcome := failedStartOutcome()
-		if req.Replace {
-			outcome = stoppedAfterReplacementOutcome(req)
-		}
-		return activationResult{}, failedActivationError(req, "commit", cause, outcome, cleanup)
+		return activationResult{}, a.failActivation(ctx, req, cand.generation, &inst, &cleanupCandidate, "commit", cause)
 	}
 	cleanupCandidate = false
 	if err := a.clearPendingState(); err != nil {

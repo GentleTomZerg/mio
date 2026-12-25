@@ -176,6 +176,26 @@ func (c *cli) providerSwitch(ctx context.Context, out io.Writer, name string) er
 	return nil
 }
 
+// loadConfigTolerant loads config for cleanup/inspection commands that must
+// keep working with missing or invalid configuration: providers fall back to
+// an empty catalog and preferences fall back to documented defaults.
+func (c *cli) loadConfigTolerant(paths config.Paths) (config.Catalog, config.Preferences, error, error) {
+	opts := config.PreferencesOptions{
+		HomeDir:    c.homeDir,
+		WorkingDir: c.workingDir,
+		GOOS:       runtime.GOOS,
+	}
+	catalog, providersErr := config.LoadProviders(filepath.Join(paths.ConfigDir, "providers.yaml"))
+	if providersErr != nil {
+		catalog = config.Catalog{}
+	}
+	prefs, prefsErr := config.LoadPreferences(filepath.Join(paths.ConfigDir, "mio.yaml"), opts)
+	if prefsErr != nil {
+		prefs = config.DefaultPreferencesFor(opts)
+	}
+	return catalog, prefs, providersErr, prefsErr
+}
+
 func (c *cli) loadConfig() (config.Paths, config.Catalog, config.Preferences, error) {
 	paths, err := c.resolvePaths()
 	if err != nil {

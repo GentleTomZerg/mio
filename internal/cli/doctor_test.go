@@ -217,8 +217,10 @@ func TestDoctorInterruptedStatesAndGuidance(t *testing.T) {
 		if check.Status != "warning" || !strings.Contains(check.Detail, "interrupted switch operation") || !strings.Contains(check.Detail, "candidate generation 0000098") {
 			t.Errorf("interrupted check = %#v", check)
 		}
-		if !strings.Contains(check.Guidance, "mio stop") || !strings.Contains(check.Guidance, "mio doctor") {
-			t.Errorf("interrupted guidance = %q", check.Guidance)
+		for _, want := range []string{"mio stop", "mio provider switch travel", "mio doctor"} {
+			if !strings.Contains(check.Guidance, want) {
+				t.Errorf("interrupted guidance = %q, want %q", check.Guidance, want)
+			}
 		}
 		if after := captureTree(t, f.configDir, f.stateDir); !reflect.DeepEqual(before, after) {
 			t.Errorf("doctor mutated pending evidence:\nbefore=%#v\nafter=%#v", before, after)

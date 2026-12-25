@@ -706,6 +706,7 @@ func TestRuntimeLockContentionAndStaleLockFile(t *testing.T) {
 
 func TestRuntimeForeignProcessNeverAdoptedOrSignaled(t *testing.T) {
 	f := newRuntimeFixture(t, "", http.StatusOK, "2s")
+	replaceMihomoWithCompiledStub(t, f)
 	f.writeState(t, state.Record{Version: state.Version, SelectedProvider: "work"})
 	if res := f.run(t, "start"); res.code != 0 {
 		t.Fatalf("start exit = %d; stderr=%q", res.code, res.stderr)

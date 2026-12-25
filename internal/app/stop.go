@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/GentleTomZerg/mio/internal/mihomo"
@@ -56,9 +55,10 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 	}
 
 	pending, pendingExists, pendingErr := state.LoadPending(a.Paths.StateDir)
-	var unresolved []string
+	var problems []error
+	pendingEvidenceUnresolved := pendingErr != nil
 	if pendingErr != nil {
-		unresolved = append(unresolved, fmt.Sprintf("pending evidence is unreadable: %v", pendingErr))
+		problems = append(problems, fmt.Errorf("pending evidence is unreadable: %w", pendingErr))
 		pending = state.Pending{}
 		pendingExists = false
 	}
@@ -69,10 +69,41 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 	}
 	report, inspectErr := a.inspectOwnedProcesses(ctx, record, pendingForInspect)
 	if inspectErr != nil {
-		unresolved = append(unresolved, fmt.Sprintf("inspect owned processes: %v", inspectErr))
+		problems = append(problems, fmt.Errorf("inspect owned processes: %w", inspectErr))
+		if pendingExists {
+			pendingEvidenceUnresolved = true
+		}
 	}
+
+	keepGenerations := make(map[string]bool)
+	keepGeneration := func(generation string) {
+		if generation != "" {
+			keepGenerations[generation] = true
+		}
+	}
+	if record.Deployment != nil {
+		keepGeneration(record.Deployment.Generation)
+	}
+	keepGeneration(record.PreviousGeneration)
+
+	var pendingInstance *mihomo.Instance
+	if pendingExists && pending.Instance != nil {
+		inst := instanceFromState(pending.Instance)
+		pendingInstance = &inst
+	}
+	matchesPendingProcess := func(process ownedProcess) bool {
+		if pendingInstance != nil && sameOwnedInstance(*pendingInstance, process.Instance) {
+			return true
+		}
+		return pendingExists && pending.Candidate != "" && process.Generation == pending.Candidate
+	}
+
 	for _, process := range report.withStatus(processAmbiguous) {
-		unresolved = append(unresolved, fmt.Sprintf("%s process pid %d ownership is ambiguous: %v; foreign process left untouched", describeProcessSource(process), process.Instance.PID, process.Err))
+		problems = append(problems, fmt.Errorf("%s process pid %d ownership is ambiguous: %w; foreign process left untouched", describeProcessSource(process), process.Instance.PID, process.Err))
+		keepGeneration(process.Generation)
+		if matchesPendingProcess(process) {
+			pendingEvidenceUnresolved = true
+		}
 	}
 
 	verified := report.verifiedInstances()
@@ -83,11 +114,11 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 			break
 		}
 	}
-	elevationErr := error(nil)
+	var elevationErr error
 	if needsElevation {
 		elevationErr = a.Process.Authenticate(ctx)
 		if elevationErr != nil {
-			unresolved = append(unresolved, fmt.Sprintf("authenticate elevation to stop owned processes: %v", elevationErr))
+			problems = append(problems, fmt.Errorf("authenticate elevation to stop owned processes: %w", elevationErr))
 		}
 	}
 	pendingRecorded := false
@@ -104,7 +135,7 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 			stopPending.Instance = instanceToState(verified[0].Instance)
 		}
 		if err := a.savePending(stopPending); err != nil {
-			unresolved = append(unresolved, fmt.Sprintf("persist stop evidence: %v", err))
+			problems = append(problems, fmt.Errorf("persist stop evidence: %w", err))
 		} else {
 			pendingRecorded = true
 		}
@@ -115,13 +146,21 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 	for _, process := range verified {
 		inst := process.Instance
 		if platform.NeedsElevation(inst.UID) && elevationErr != nil {
+			keepGeneration(process.Generation)
+			if matchesPendingProcess(process) {
+				pendingEvidenceUnresolved = true
+			}
 			continue
 		}
 		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.cleanupTimeout())
 		stopErr := a.Process.Stop(stopCtx, inst)
 		cancel()
 		if stopErr != nil && !errors.Is(stopErr, mihomo.ErrProcessExited) {
-			unresolved = append(unresolved, fmt.Sprintf("stop owned process pid %d: %v", inst.PID, stopErr))
+			problems = append(problems, fmt.Errorf("stop owned process pid %d: %w", inst.PID, stopErr))
+			keepGeneration(process.Generation)
+			if matchesPendingProcess(process) {
+				pendingEvidenceUnresolved = true
+			}
 			continue
 		}
 		stoppedInstances = append(stoppedInstances, inst)
@@ -134,7 +173,7 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 		recorded := instanceFromState(record.Instance)
 		if process, found := findOwnedProcess(report, recorded); found {
 			switch process.Status {
-			case processExitedFound:
+			case processExited:
 				clearRecordedInstance = true
 			case processVerified:
 				for _, stopped := range stoppedInstances {
@@ -148,7 +187,7 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 	if clearRecordedInstance {
 		record.Instance = nil
 		if err := a.saveState(record); err != nil {
-			unresolved = append(unresolved, fmt.Sprintf("clear recorded instance: %v", err))
+			problems = append(problems, fmt.Errorf("clear recorded instance: %w", err))
 		} else {
 			stateChanged = true
 		}
@@ -159,29 +198,31 @@ func (a *App) StopDetailed(ctx context.Context) (StopResult, error) {
 	cancel()
 	result.Warnings = append(result.Warnings, dnsWarnings...)
 	if dnsErr != nil {
-		unresolved = append(unresolved, fmt.Sprintf("restore managed DNS: %v", dnsErr))
+		problems = append(problems, fmt.Errorf("restore managed DNS: %w", dnsErr))
 	}
 
-	if len(unresolved) == 0 {
-		if pendingExists || pendingRecorded {
-			if err := a.clearPendingState(); err != nil {
-				unresolved = append(unresolved, fmt.Sprintf("clear pending evidence: %v", err))
-			}
-		}
-		keep := make([]string, 0, 2)
-		if record.Deployment != nil && record.Deployment.Generation != "" {
-			keep = append(keep, record.Deployment.Generation)
-		}
-		if record.PreviousGeneration != "" {
-			keep = append(keep, record.PreviousGeneration)
-		}
-		if err := state.PruneGenerations(a.Paths.StateDir, keep...); err != nil {
-			unresolved = append(unresolved, fmt.Sprintf("prune generations: %v", err))
+	if pendingExists || pendingRecorded {
+		if pendingEvidenceUnresolved {
+			keepGeneration(pending.Candidate)
+			keepGeneration(pending.Previous)
+		} else if err := a.clearPendingState(); err != nil {
+			problems = append(problems, fmt.Errorf("clear pending evidence: %w", err))
+			keepGeneration(pending.Candidate)
 		}
 	}
-	if len(unresolved) > 0 {
+
+	if pendingErr == nil && inspectErr == nil {
+		keep := make([]string, 0, len(keepGenerations))
+		for generation := range keepGenerations {
+			keep = append(keep, generation)
+		}
+		if err := state.PruneGenerations(a.Paths.StateDir, keep...); err != nil {
+			problems = append(problems, fmt.Errorf("prune generations: %w", err))
+		}
+	}
+	if len(problems) > 0 {
 		result.AlreadyStopped = !stoppedAny && !stateChanged
-		return result, fmt.Errorf("stop incomplete: %s; unresolved evidence retained; run 'mio doctor' for details", strings.Join(unresolved, "; "))
+		return result, fmt.Errorf("stop incomplete: %w; unresolved evidence retained; run 'mio doctor' for details", joinErrors(problems))
 	}
 	result.AlreadyStopped = !stoppedAny
 	return result, nil

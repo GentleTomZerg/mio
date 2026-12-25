@@ -175,14 +175,17 @@ func TestStopPartialCleanupCleansVerifiedArtifactsAndPreservesAmbiguity(t *testi
 	if !reflect.DeepEqual(loaded.Instance, recordInstance) {
 		t.Errorf("ambiguous record instance = %#v, want preserved %#v", loaded.Instance, recordInstance)
 	}
-	if _, exists, err := state.LoadPending(f.paths.StateDir); err != nil || !exists {
-		t.Errorf("pending exists=%v err=%v, want preserved while unresolved", exists, err)
+	if _, exists, err := state.LoadPending(f.paths.StateDir); err != nil || exists {
+		t.Errorf("pending exists=%v err=%v, want cleared once candidate evidence is proven clean", exists, err)
 	}
 	if first.AlreadyStopped {
 		t.Errorf("StopDetailed() result = %#v, want stopped candidate reported", first)
 	}
-	if !readRuntimeExists(t, f, candidateGen) || !readRuntimeExists(t, f, oldGen) {
-		t.Errorf("unresolved stop pruned generations; want old and candidate evidence retained")
+	if readRuntimeExists(t, f, candidateGen) {
+		t.Errorf("proven-clean candidate generation %s retained after partial stop", candidateGen)
+	}
+	if !readRuntimeExists(t, f, oldGen) {
+		t.Errorf("committed generation %s removed after partial stop", oldGen)
 	}
 
 	// Retrying while the ambiguity is unresolved is idempotent and signals
@@ -267,5 +270,83 @@ func TestDoctorInterruptedReportsDiscoveredLiveProcessButNotCommittedRecordedIns
 	check = appDoctorCheckByName(t, report, DoctorInterrupted)
 	if check.Status != "warning" || !strings.Contains(check.Detail, "live owned process pid 41099") || !strings.Contains(check.Detail, "generation "+orphanGen) {
 		t.Errorf("interrupted check = %#v, want discovered orphan warning", check)
+	}
+}
+
+func TestStopPartialCleanupPreservesAmbiguousPendingEvidence(t *testing.T) {
+	original := platform.AutomaticDNS()
+	applied := platform.ExplicitDNS("198.18.0.2")
+	dns := newFakeDNS("Wi-Fi", map[string]platform.DNSConfig{"Wi-Fi": applied})
+	f := newDNSAppFixture(t, dns, "auto", "198.18.0.2")
+	candidateGen := allocateDummyGeneration(t, f)
+	pendingInstance := mihomo.Instance{
+		PID:        42000,
+		StartedAt:  f.now,
+		StartToken: "pending-token",
+		Executable: "/stub/mihomo",
+		Arguments:  []string{"-f", "runtime.yaml"},
+		UID:        os.Getuid(),
+	}
+	writePending(t, f, state.Pending{
+		Operation:         "switch",
+		Phase:             "activating",
+		Previous:          "0000000",
+		PreviousProvider:  "work",
+		Candidate:         candidateGen,
+		CandidateProvider: "travel",
+		IntendedSelection: "travel",
+		Instance:          instanceToState(pendingInstance),
+	})
+	if err := state.SaveDNS(f.paths.StateDir, state.DNSRecord{
+		Version:  state.Version,
+		Service:  "Wi-Fi",
+		Original: stateDNSValue(original),
+		Applied:  stateDNSValue(applied),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pendingGone := false
+	f.process.checkHook = func(inst mihomo.Instance) (platform.ProcessIdentity, error) {
+		if pendingGone {
+			return platform.ProcessIdentity{}, mihomo.ErrProcessExited
+		}
+		return platform.ProcessIdentity{}, mihomo.ErrIdentityMismatch
+	}
+
+	_, err := f.app().StopDetailed(context.Background())
+	if err == nil {
+		t.Fatal("StopDetailed() expected error while pending process is ambiguous")
+	}
+	requireContains(t, err.Error(), "stop incomplete", "ambiguous", "foreign process left untouched", "unresolved evidence retained")
+	assertDNSValue(t, dns.values["Wi-Fi"], original)
+	if _, exists, err := state.LoadDNS(f.paths.StateDir); err != nil || exists {
+		t.Errorf("dns.json exists=%v err=%v after partial stop, want cleared", exists, err)
+	}
+	loadedPending, exists, err := state.LoadPending(f.paths.StateDir)
+	if err != nil || !exists {
+		t.Fatalf("pending exists=%v err=%v, want ambiguous pending evidence retained", exists, err)
+	}
+	if loadedPending.Candidate != candidateGen || loadedPending.Instance == nil || loadedPending.Instance.PID != pendingInstance.PID {
+		t.Errorf("pending evidence = %#v, want candidate and instance retained", loadedPending)
+	}
+	if !readRuntimeExists(t, f, candidateGen) {
+		t.Errorf("candidate generation %s removed while pending ownership ambiguous", candidateGen)
+	}
+	if f.process.stopCalls != 0 {
+		t.Errorf("stop calls = %d, want ambiguous pending process never signaled", f.process.stopCalls)
+	}
+
+	pendingGone = true
+	if _, err := f.app().StopDetailed(context.Background()); err != nil {
+		t.Fatalf("StopDetailed() after pending ambiguity resolved error = %v", err)
+	}
+	if _, exists, err := state.LoadPending(f.paths.StateDir); err != nil || exists {
+		t.Errorf("pending after resolved stop exists=%v err=%v, want cleared", exists, err)
+	}
+	if readRuntimeExists(t, f, candidateGen) {
+		t.Errorf("candidate generation retained after resolved stop")
+	}
+	if f.process.stopCalls != 0 {
+		t.Errorf("resolved stop calls = %d, want ambiguous pending process never signaled", f.process.stopCalls)
 	}
 }

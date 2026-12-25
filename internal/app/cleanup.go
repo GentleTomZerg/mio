@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/GentleTomZerg/mio/internal/mihomo"
 	"github.com/GentleTomZerg/mio/internal/state"
@@ -28,7 +29,7 @@ type processStatus int
 
 const (
 	processVerified processStatus = iota
-	processExitedFound
+	processExited
 	processAmbiguous
 )
 
@@ -43,8 +44,6 @@ type ownedProcess struct {
 type ownedProcessReport struct {
 	Processes []ownedProcess
 }
-
-func (r ownedProcessReport) all() []ownedProcess { return r.Processes }
 
 func (r ownedProcessReport) withStatus(status processStatus) []ownedProcess {
 	found := make([]ownedProcess, 0)
@@ -91,7 +90,7 @@ func (a *App) inspectOwnedProcesses(ctx context.Context, record state.Record, pe
 		}
 		if _, err := a.Process.Check(inst); err != nil {
 			if errors.Is(err, mihomo.ErrProcessExited) {
-				process.Status = processExitedFound
+				process.Status = processExited
 			} else {
 				process.Status = processAmbiguous
 				process.Err = err
@@ -187,6 +186,35 @@ func (r ownedProcessReport) unaccountedVerified(record state.Record) []ownedProc
 
 func (r ownedProcessReport) verifiedInstances() []ownedProcess {
 	return r.withStatus(processVerified)
+}
+
+type joinedErrors struct {
+	errs []error
+}
+
+func (e *joinedErrors) Error() string {
+	messages := make([]string, 0, len(e.errs))
+	for _, err := range e.errs {
+		messages = append(messages, err.Error())
+	}
+	return strings.Join(messages, "; ")
+}
+
+func (e *joinedErrors) Unwrap() []error { return e.errs }
+
+// joinErrors preserves every wrapped error while presenting one semicolon-
+// separated diagnostic, matching mio's terminal error style.
+func joinErrors(errs []error) error {
+	problems := make([]error, 0, len(errs))
+	for _, err := range errs {
+		if err != nil {
+			problems = append(problems, err)
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return &joinedErrors{errs: problems}
 }
 
 // ensureCleanBaseline refuses mutations while interrupted evidence or an

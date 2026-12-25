@@ -4,12 +4,10 @@ package platform
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 )
 
 // ListCommandLines returns pid -> arguments for all visible processes by
@@ -30,9 +28,6 @@ func ListCommandLines() (map[int][]string, error) {
 		}
 		data, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-				continue
-			}
 			continue
 		}
 		parts := bytes.Split(data, []byte{0})

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/GentleTomZerg/mio/internal/app"
 	"github.com/GentleTomZerg/mio/internal/platform"
@@ -44,6 +45,47 @@ func TestRecoverCommandRemovedAndHelpDoesNotMentionIt(t *testing.T) {
 	}
 }
 
+// replaceMihomoWithCompiledStub replaces the fixture's shell-script stub with
+// a real compiled executable so process discovery can verify OS executable
+// identity exactly as it does for a real mihomo binary.
+func replaceMihomoWithCompiledStub(t *testing.T, f *runtimeFixture) {
+	t.Helper()
+	helperDir := filepath.Join(f.root, "helper")
+	if err := os.MkdirAll(helperDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(helperDir, "go.mod"), []byte("module helper\n\ngo 1.20\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	helperSource := `package main
+
+import (
+	"os"
+	"time"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "-t" {
+		return
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(helperDir, "main.go"), []byte(helperSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.binary); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-o", f.binary, ".")
+	build.Dir = helperDir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build process helper: %v\n%s", err, out)
+	}
+}
+
 func TestDoctorAndStopDiscoverUnrecordedOwnedProcessFromGenerationPath(t *testing.T) {
 	f := newRuntimeFixture(t, "", http.StatusOK, "2s")
 	generation, runtimePath, err := state.AllocateGeneration(f.stateDir, []byte("work: runtime\n"))
@@ -51,6 +93,7 @@ func TestDoctorAndStopDiscoverUnrecordedOwnedProcessFromGenerationPath(t *testin
 		t.Fatal(err)
 	}
 	upstreamHome := filepath.Join(f.home, ".config", "mihomo")
+	replaceMihomoWithCompiledStub(t, f)
 	cmd := exec.Command(f.binary, "-d", upstreamHome, "-f", runtimePath)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -60,19 +103,28 @@ func TestDoctorAndStopDiscoverUnrecordedOwnedProcessFromGenerationPath(t *testin
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 	})
-	f.waitForPIDFile(t)
 
-	doctor := f.run(t, "doctor", "--json")
-	if doctor.code != 0 {
-		t.Fatalf("doctor exit = %d, want 0 for warning; stdout=%q stderr=%q", doctor.code, doctor.stdout, doctor.stderr)
+	check := app.DoctorCheck{}
+	report := app.DoctorReport{}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		doctor := f.run(t, "doctor", "--json")
+		if doctor.code == 0 {
+			if err := json.Unmarshal([]byte(doctor.stdout), &report); err != nil {
+				t.Fatal(err)
+			}
+			check = doctorCheckByName(t, report, "interrupted")
+			if check.Status == "warning" && strings.Contains(check.Detail, "live owned process") {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("doctor failed to discover unrecorded process pid %d: checks=%#v", pid, check)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	var report app.DoctorReport
-	if err := json.Unmarshal([]byte(doctor.stdout), &report); err != nil {
-		t.Fatal(err)
-	}
-	check := doctorCheckByName(t, report, "interrupted")
-	if check.Status != "warning" || !strings.Contains(check.Detail, "live owned process") || !strings.Contains(check.Detail, "generation "+generation) || !strings.Contains(check.Guidance, "mio stop") {
-		t.Errorf("doctor interrupted check = %#v, want discovered process warning", check)
+	if !strings.Contains(check.Detail, "generation "+generation) || !strings.Contains(check.Guidance, "mio stop") {
+		t.Errorf("doctor interrupted check = %#v, want discovered process warning with stop guidance", check)
 	}
 
 	start := f.run(t, "start")

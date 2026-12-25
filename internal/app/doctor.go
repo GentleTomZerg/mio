@@ -596,14 +596,46 @@ func (a *App) doctorInterrupted(ctx context.Context) DoctorCheck {
 		}
 	}
 	if len(warnings) > 0 {
+		guidance := "Run 'mio stop' to clean up the unrecorded live owned process, then retry your intended command; run 'mio doctor' again afterward."
+		if pendingErr == nil && pendingExists {
+			if next := nextCommandAfterStop(pending); next != "" {
+				guidance = fmt.Sprintf("Run 'mio stop' to clean up the interrupted state, then run '%s' as intended; run 'mio doctor' again afterward.", next)
+			} else {
+				guidance = "Run 'mio stop' to clean up the interrupted state, then retry your intended command; run 'mio doctor' again afterward."
+			}
+		}
 		return DoctorCheck{
 			Name:     DoctorInterrupted,
 			Status:   health.StatusWarning,
 			Detail:   strings.Join(warnings, "; "),
-			Guidance: "Run 'mio stop' to clean up the interrupted state, then run 'mio start', 'mio restart', or 'mio switch' as intended; run 'mio doctor' again afterward.",
+			Guidance: guidance,
 		}
 	}
 	return DoctorCheck{Name: DoctorInterrupted, Status: health.StatusPass, Detail: "no interrupted operation"}
+}
+
+func nextCommandAfterStop(pending state.Pending) string {
+	switch pending.Operation {
+	case "stop":
+		return "mio stop"
+	case "switch":
+		if pending.IntendedSelection != "" {
+			return "mio provider switch " + pending.IntendedSelection
+		}
+		return "mio provider switch NAME"
+	case "start":
+		if pending.CandidateProvider != "" && pending.CandidateProvider != pending.PreviousSelection {
+			return "mio start --provider " + pending.CandidateProvider
+		}
+		return "mio start"
+	case "restart":
+		if pending.CandidateProvider != "" && pending.CandidateProvider != pending.PreviousProvider {
+			return "mio restart --provider " + pending.CandidateProvider
+		}
+		return "mio restart"
+	default:
+		return ""
+	}
 }
 
 func (a *App) doctorDNSUnreadable(err error) DoctorCheck {

@@ -310,10 +310,7 @@ func (p *Process) LocateAll(ctx context.Context, runtimePaths []string) (map[str
 		if err != nil {
 			continue
 		}
-		if identity.UID != os.Getuid() && identity.UID != 0 {
-			continue
-		}
-		if !matchesLaunch(identity, binary, wantHome, clean) {
+		if !ownedLaunchMatch(identity, binary, wantHome, clean) {
 			continue
 		}
 		result[clean] = append(result[clean], FromIdentity(identity))
@@ -347,10 +344,7 @@ func (p *Process) Locate(ctx context.Context, runtimePath string) ([]Instance, e
 	}
 	matches := make([]Instance, 0, 1)
 	for _, identity := range identities {
-		if identity.UID != os.Getuid() && identity.UID != 0 {
-			continue
-		}
-		if !matchesLaunch(identity, binary, wantHome, wantPath) {
+		if !ownedLaunchMatch(identity, binary, wantHome, wantPath) {
 			continue
 		}
 		matches = append(matches, FromIdentity(identity))
@@ -358,19 +352,15 @@ func (p *Process) Locate(ctx context.Context, runtimePath string) ([]Instance, e
 	return matches, nil
 }
 
-func matchesLaunch(identity platform.ProcessIdentity, binary, home, runtimePath string) bool {
-	matchesBinary := sameExecutable(binary, identity.Executable)
-	if !matchesBinary {
-		// Script or wrapper binaries may report the interpreter as executable
-		// with the configured target in the following argument.
-		for i := 0; i < len(identity.Arguments) && i < 2; i++ {
-			if sameExecutable(binary, identity.Arguments[i]) {
-				matchesBinary = true
-				break
-			}
-		}
+func ownedLaunchMatch(identity platform.ProcessIdentity, binary, home, runtimePath string) bool {
+	if identity.UID != os.Getuid() && identity.UID != 0 {
+		return false
 	}
-	if !matchesBinary {
+	return matchesLaunch(identity, binary, home, runtimePath)
+}
+
+func matchesLaunch(identity platform.ProcessIdentity, binary, home, runtimePath string) bool {
+	if !sameExecutable(binary, identity.Executable) {
 		return false
 	}
 	gotRuntime := argValue(identity.Arguments, "-f")
