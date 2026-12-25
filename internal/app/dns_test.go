@@ -435,6 +435,7 @@ func TestOriginalDNSSnapshotRetainedAcrossRestartsForSameService(t *testing.T) {
 	if err := state.Save(f.paths.StateDir, record); err != nil {
 		t.Fatal(err)
 	}
+	f.process.launched = map[string]mihomo.Instance{}
 	dns.writes = nil
 
 	result, err := a.StartDetailed(context.Background(), StartOptions{})
@@ -478,6 +479,7 @@ func TestChangedServiceReconcilesOldRecordBeforeManagingAnother(t *testing.T) {
 		if err := state.Save(f.paths.StateDir, record); err != nil {
 			t.Fatal(err)
 		}
+		f.process.launched = map[string]mihomo.Instance{}
 		dns.primary = "Thunderbolt Bridge"
 		dns.writes = nil
 
@@ -516,6 +518,7 @@ func TestChangedServiceReconcilesOldRecordBeforeManagingAnother(t *testing.T) {
 		if err := state.Save(f.paths.StateDir, record); err != nil {
 			t.Fatal(err)
 		}
+		f.process.launched = map[string]mihomo.Instance{}
 		external := platform.ExplicitDNS("192.0.2.53")
 		dns.values["Wi-Fi"] = external
 		dns.primary = "Thunderbolt Bridge"

@@ -264,7 +264,7 @@ func TestStopPrivilegedInstanceAuthenticatesBeforePersistingIntent(t *testing.T)
 	f.process.authenticateErr = errors.New("authorization cancelled")
 
 	_, err = f.app().StopDetailed(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "authenticate elevation") || !strings.Contains(err.Error(), "recovery evidence retained") {
+	if err == nil || !strings.Contains(err.Error(), "authenticate elevation") || !strings.Contains(err.Error(), "mio doctor") {
 		t.Fatalf("StopDetailed() error = %v, want actionable authentication failure", err)
 	}
 	if f.process.stopCalls != 0 {
@@ -282,7 +282,7 @@ func TestStopPrivilegedInstanceAuthenticatesBeforePersistingIntent(t *testing.T)
 	}
 }
 
-func TestRecoverStopsPrivilegedCandidateFromInterruptedLaunch(t *testing.T) {
+func TestStopStopsPrivilegedCandidateFromInterruptedLaunch(t *testing.T) {
 	f := newTunAppFixture(t)
 	candidate, runtimePath, err := state.AllocateGeneration(f.paths.StateDir, []byte(appTunBaseYAML))
 	if err != nil {
@@ -292,21 +292,29 @@ func TestRecoverStopsPrivilegedCandidateFromInterruptedLaunch(t *testing.T) {
 		Version:           state.Version,
 		Operation:         operationStart,
 		Phase:             "launching",
-		WasRunning:        false,
 		Candidate:         candidate,
 		CandidateProvider: "work",
 		IntendedSelection: "",
 	})
 	root := rootInstance(runtimePath)
-	f.process.locateHook = func(context.Context, string) ([]mihomo.Instance, error) {
-		return []mihomo.Instance{root}, nil
+	f.process.locateHook = func(_ context.Context, path string) ([]mihomo.Instance, error) {
+		if path == runtimePath {
+			return []mihomo.Instance{root}, nil
+		}
+		return nil, nil
 	}
-	result, err := f.app().RecoverDetailed(context.Background())
+	f.process.checkHook = func(inst mihomo.Instance) (platform.ProcessIdentity, error) {
+		if inst.PID != root.PID || inst.StartToken != root.StartToken {
+			return platform.ProcessIdentity{}, mihomo.ErrProcessExited
+		}
+		return platform.ProcessIdentity{PID: inst.PID, StartedAt: inst.StartedAt, StartToken: inst.StartToken, Executable: inst.Executable, Arguments: inst.Arguments, UID: inst.UID}, nil
+	}
+	result, err := f.app().StopDetailed(context.Background())
 	if err != nil {
-		t.Fatalf("RecoverDetailed() error = %v", err)
+		t.Fatalf("StopDetailed() error = %v", err)
 	}
-	if !result.Recovered || result.Operation != operationStart {
-		t.Errorf("RecoverDetailed() = %#v", result)
+	if result.AlreadyStopped {
+		t.Errorf("StopDetailed() result = %#v, want stopped candidate", result)
 	}
 	if f.process.stopCalls != 1 {
 		t.Fatalf("stop calls = %d, want 1", f.process.stopCalls)
@@ -318,11 +326,11 @@ func TestRecoverStopsPrivilegedCandidateFromInterruptedLaunch(t *testing.T) {
 		t.Errorf("pending exists=%v err=%v, want cleared", exists, pendingErr)
 	}
 	if readRuntimeExists(t, f, candidate) {
-		t.Errorf("candidate generation %s retained after failed start recovery", candidate)
+		t.Errorf("candidate generation %s retained after stop cleanup", candidate)
 	}
 }
 
-func TestSwitchRollbackRelaunchesPreviousWithElevation(t *testing.T) {
+func TestSwitchFailureStopsCandidateAndDoesNotRelaunchPrevious(t *testing.T) {
 	f := newTunAppFixture(t)
 	generation, runtimePath, err := state.AllocateGeneration(f.paths.StateDir, []byte(appTunBaseYAML))
 	if err != nil {
@@ -355,26 +363,30 @@ func TestSwitchRollbackRelaunchesPreviousWithElevation(t *testing.T) {
 	f.healthCheck = failProviderHealth("travel")
 
 	_, err = f.app().SwitchDetailed(context.Background(), "travel")
-	if err == nil || !strings.Contains(err.Error(), "rollback succeeded") {
-		t.Fatalf("SwitchDetailed() error = %v, want rollback success", err)
+	if err == nil || !strings.Contains(err.Error(), "is stopped") || !strings.Contains(err.Error(), "mio start") {
+		t.Fatalf("SwitchDetailed() error = %v, want stopped previous outcome", err)
 	}
 	if f.process.authenticateCalls != 1 {
 		t.Errorf("authenticate calls = %d, want 1 preflight", f.process.authenticateCalls)
 	}
-	if len(f.process.launchOptions) != 2 {
-		t.Fatalf("launch options = %#v, want candidate and rollback launches", f.process.launchOptions)
+	if len(f.process.launchOptions) != 1 {
+		t.Fatalf("launch options = %#v, want only candidate launch", f.process.launchOptions)
 	}
-	for i, opts := range f.process.launchOptions {
-		if !opts.Elevated {
-			t.Errorf("launch %d options = %#v, want Elevated", i, opts)
-		}
+	if !f.process.launchOptions[0].Elevated {
+		t.Errorf("launch options = %#v, want Elevated", f.process.launchOptions[0])
+	}
+	if len(f.process.stopped) != 2 {
+		t.Fatalf("stopped = %#v, want old previous and failed candidate stopped", f.process.stopped)
 	}
 	record, loadErr := state.Load(f.paths.StateDir)
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
 	if record.Deployment == nil || record.Deployment.Provider != "work" || record.Deployment.Generation != generation {
-		t.Errorf("record deployment = %#v, want restored work generation %s", record.Deployment, generation)
+		t.Errorf("record deployment = %#v, want unchanged work generation %s", record.Deployment, generation)
+	}
+	if record.Instance != nil {
+		t.Errorf("record instance = %#v, want cleared stopped baseline", record.Instance)
 	}
 	if _, exists, pendingErr := state.LoadPending(f.paths.StateDir); pendingErr != nil || exists {
 		t.Errorf("pending exists=%v err=%v, want cleared", exists, pendingErr)

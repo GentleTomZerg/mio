@@ -66,8 +66,8 @@ func TestDoctorDNSInspectionIsReadOnly(t *testing.T) {
 		before := snapshotTree(t, f.paths.StateDir, f.paths.ConfigDir)
 		report := f.app().Doctor(context.Background())
 		check := appDoctorCheckByName(t, report, "dns")
-		if check.Status != "warning" || !strings.Contains(check.Detail, "changed externally") || !strings.Contains(check.Guidance, "mio recover") {
-			t.Errorf("dns check = %#v, want external-change warning with recovery guidance", check)
+		if check.Status != "warning" || !strings.Contains(check.Detail, "changed externally") || !strings.Contains(check.Guidance, "mio stop") {
+			t.Errorf("dns check = %#v, want external-change warning with stop guidance", check)
 		}
 		if len(dns.writes) != 0 {
 			t.Errorf("doctor wrote DNS: %#v", dns.writes)
@@ -85,8 +85,8 @@ func TestDoctorDNSInspectionIsReadOnly(t *testing.T) {
 		saveDoctorDNSRecord(t, f, original)
 		report := f.app().Doctor(context.Background())
 		check := appDoctorCheckByName(t, report, "dns")
-		if check.Status != "fail" || !strings.Contains(check.Detail, "ownership evidence retained") || !strings.Contains(check.Guidance, "mio recover") {
-			t.Errorf("dns check = %#v, want failure with retained evidence guidance", check)
+		if check.Status != "fail" || !strings.Contains(check.Detail, "ownership evidence retained") || !strings.Contains(check.Guidance, "mio stop") {
+			t.Errorf("dns check = %#v, want failure with stop guidance", check)
 		}
 		if len(dns.writes) != 0 {
 			t.Errorf("doctor wrote DNS: %#v", dns.writes)

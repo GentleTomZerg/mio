@@ -43,7 +43,7 @@ func (a *App) SwitchDetailed(ctx context.Context, name string) (SwitchResult, er
 	}
 	defer lock.Release()
 
-	if _, err := a.reconcilePendingLocked(ctx); err != nil {
+	if err := a.ensureCleanBaseline(ctx); err != nil {
 		return SwitchResult{}, err
 	}
 

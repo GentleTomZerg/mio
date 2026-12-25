@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/GentleTomZerg/mio/internal/config"
@@ -41,7 +40,7 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 	}
 	defer lock.Release()
 
-	if _, err := a.reconcilePendingLocked(ctx); err != nil {
+	if err := a.ensureCleanBaseline(ctx); err != nil {
 		return StartResult{}, err
 	}
 
@@ -89,7 +88,7 @@ func (a *App) StartDetailed(ctx context.Context, opts StartOptions) (StartResult
 		case errors.Is(checkErr, mihomo.ErrProcessExited):
 			record.Instance = nil
 			if err := a.saveState(record); err != nil {
-				return StartResult{}, fmt.Errorf("reconcile exited instance: %w", err)
+				return StartResult{}, fmt.Errorf("clear exited instance: %w", err)
 			}
 		case errors.Is(checkErr, mihomo.ErrIdentityMismatch):
 			return StartResult{}, fmt.Errorf("process conflict: recorded pid %d does not match owned instance identity; refusing to adopt or signal it", record.Instance.PID)
@@ -164,23 +163,6 @@ func displayProvider(name string) string {
 		return "an unknown provider"
 	}
 	return name
-}
-
-func appendDNSWarnings(err error, warnings []string) error {
-	if len(warnings) == 0 {
-		return err
-	}
-	return fmt.Errorf("%w; %s", err, strings.Join(warnings, "; "))
-}
-
-func combineErrors(primary, secondary error) error {
-	if secondary == nil {
-		return primary
-	}
-	if primary == nil {
-		return secondary
-	}
-	return fmt.Errorf("%w; cleanup failed: %v", primary, secondary)
 }
 
 func (a *App) liveDeploymentChecks(ctx context.Context, record state.Record, inst mihomo.Instance, timeout time.Duration) ([]health.CheckResult, bool, error) {

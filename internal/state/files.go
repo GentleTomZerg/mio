@@ -91,6 +91,31 @@ func AllocateGeneration(stateDir string, runtime []byte) (string, string, error)
 	}
 }
 
+// ListGenerations returns the valid generation identifiers present under the
+// state directory, in directory order. A missing generations directory is
+// empty.
+func ListGenerations(stateDir string) ([]string, error) {
+	generationsDir := filepath.Join(stateDir, "generations")
+	entries, err := os.ReadDir(generationsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list generations %s: %w", generationsDir, err)
+	}
+	generations := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if err := validateGeneration(entry.Name()); err != nil {
+			continue
+		}
+		generations = append(generations, entry.Name())
+	}
+	return generations, nil
+}
+
 func nextGenerationNumber(generationsDir string) int64 {
 	entries, err := os.ReadDir(generationsDir)
 	if err != nil {

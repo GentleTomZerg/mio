@@ -36,7 +36,7 @@ func (a *App) RestartDetailed(ctx context.Context, opts StartOptions) (RestartRe
 	}
 	defer lock.Release()
 
-	if _, err := a.reconcilePendingLocked(ctx); err != nil {
+	if err := a.ensureCleanBaseline(ctx); err != nil {
 		return RestartResult{}, err
 	}
 

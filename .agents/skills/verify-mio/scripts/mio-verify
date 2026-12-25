@@ -302,7 +302,7 @@ cmd_doctor() {
 import json, os, sys
 data = json.load(open(sys.argv[1]))
 checks = {c["name"]: c["status"] for c in data.get("checks", [])}
-required_pass = ["binary", "paths", "permissions", "conflicts", "recovery"]
+required_pass = ["binary", "paths", "permissions", "conflicts", "interrupted"]
 bad = [name for name in required_pass if checks.get(name) != "pass"]
 selected = ""
 if os.path.exists(sys.argv[2]):

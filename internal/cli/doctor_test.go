@@ -51,7 +51,7 @@ func TestDoctorFreshMachineJSONAndNoSideEffects(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.stdout), &report); err != nil {
 		t.Fatalf("unmarshal doctor JSON: %v\n%s", err, res.stdout)
 	}
-	wantNames := []string{"binary", "paths", "permissions", "policy", "cache", "conflicts", "recovery", "dns", "tun"}
+	wantNames := []string{"binary", "paths", "permissions", "policy", "cache", "conflicts", "interrupted", "dns", "tun"}
 	gotNames := make([]string, 0, len(report.Checks))
 	for _, check := range report.Checks {
 		gotNames = append(gotNames, check.Name)
@@ -65,8 +65,8 @@ func TestDoctorFreshMachineJSONAndNoSideEffects(t *testing.T) {
 	if check := doctorCheckByName(t, report, "policy"); check.Status != "warning" || !strings.Contains(check.Detail, "not initialized") {
 		t.Errorf("fresh policy check = %#v, want uninitialized warning", check)
 	}
-	if check := doctorCheckByName(t, report, "recovery"); check.Status != "pass" {
-		t.Errorf("fresh recovery check = %#v, want pass", check)
+	if check := doctorCheckByName(t, report, "interrupted"); check.Status != "pass" {
+		t.Errorf("fresh interrupted check = %#v, want pass", check)
 	}
 	if strings.Contains(res.stdout, "SECRET") || strings.Contains(res.stderr, "SECRET") {
 		t.Errorf("fresh doctor leaked secret text: stdout=%q stderr=%q", res.stdout, res.stderr)
@@ -179,22 +179,21 @@ func TestDoctorConflictsProcessIdentityAndRuntime(t *testing.T) {
 			t.Errorf("conflicts detail = %q, want %q", check.Detail, want)
 		}
 	}
-	if !strings.Contains(check.Guidance, "mio recover") {
-		t.Errorf("conflicts guidance = %q, want recover guidance", check.Guidance)
+	if !strings.Contains(check.Guidance, "mio stop") {
+		t.Errorf("conflicts guidance = %q, want stop guidance", check.Guidance)
 	}
 	if after := captureTree(t, f.configDir, f.stateDir); !reflect.DeepEqual(before, after) {
 		t.Errorf("doctor mutated files:\nbefore=%#v\nafter=%#v", before, after)
 	}
 }
 
-func TestDoctorPendingRecoveryStatesAndGuidance(t *testing.T) {
+func TestDoctorInterruptedStatesAndGuidance(t *testing.T) {
 	t.Run("pending operation warning", func(t *testing.T) {
 		f := newRuntimeFixture(t, "", http.StatusOK, "2s")
 		pending := state.Pending{
 			Version:           state.Version,
 			Operation:         "switch",
 			Phase:             "activating",
-			WasRunning:        true,
 			Previous:          "0000001",
 			PreviousProvider:  "work",
 			PreviousSelection: "work",
@@ -214,12 +213,12 @@ func TestDoctorPendingRecoveryStatesAndGuidance(t *testing.T) {
 		if err := json.Unmarshal([]byte(res.stdout), &report); err != nil {
 			t.Fatal(err)
 		}
-		check := doctorCheckByName(t, report, "recovery")
-		if check.Status != "warning" || !strings.Contains(check.Detail, "pending switch operation") || !strings.Contains(check.Detail, "candidate generation 0000098") {
-			t.Errorf("recovery check = %#v", check)
+		check := doctorCheckByName(t, report, "interrupted")
+		if check.Status != "warning" || !strings.Contains(check.Detail, "interrupted switch operation") || !strings.Contains(check.Detail, "candidate generation 0000098") {
+			t.Errorf("interrupted check = %#v", check)
 		}
-		if !strings.Contains(check.Guidance, "mio recover") || !strings.Contains(check.Guidance, "mio doctor") {
-			t.Errorf("recovery guidance = %q", check.Guidance)
+		if !strings.Contains(check.Guidance, "mio stop") || !strings.Contains(check.Guidance, "mio doctor") {
+			t.Errorf("interrupted guidance = %q", check.Guidance)
 		}
 		if after := captureTree(t, f.configDir, f.stateDir); !reflect.DeepEqual(before, after) {
 			t.Errorf("doctor mutated pending evidence:\nbefore=%#v\nafter=%#v", before, after)
@@ -232,7 +231,6 @@ func TestDoctorPendingRecoveryStatesAndGuidance(t *testing.T) {
 			Version:           state.Version,
 			Operation:         "start",
 			Phase:             "activating",
-			WasRunning:        false,
 			Candidate:         "0000097",
 			CandidateProvider: "work",
 			Instance: &state.Instance{
@@ -255,9 +253,9 @@ func TestDoctorPendingRecoveryStatesAndGuidance(t *testing.T) {
 		if err := json.Unmarshal([]byte(res.stdout), &report); err != nil {
 			t.Fatal(err)
 		}
-		check := doctorCheckByName(t, report, "recovery")
-		if check.Status != "fail" || !strings.Contains(check.Detail, "ambiguous") || !strings.Contains(check.Guidance, "mio recover") {
-			t.Errorf("recovery check = %#v", check)
+		check := doctorCheckByName(t, report, "interrupted")
+		if check.Status != "fail" || !strings.Contains(check.Detail, "ambiguous") || !strings.Contains(check.Guidance, "mio stop") {
+			t.Errorf("interrupted check = %#v", check)
 		}
 	})
 
@@ -274,9 +272,9 @@ func TestDoctorPendingRecoveryStatesAndGuidance(t *testing.T) {
 		if err := json.Unmarshal([]byte(res.stdout), &report); err != nil {
 			t.Fatal(err)
 		}
-		check := doctorCheckByName(t, report, "recovery")
-		if check.Status != "fail" || !strings.Contains(check.Detail, "pending intent is unreadable") || !strings.Contains(check.Guidance, "mio recover") {
-			t.Errorf("recovery check = %#v", check)
+		check := doctorCheckByName(t, report, "interrupted")
+		if check.Status != "fail" || !strings.Contains(check.Detail, "interrupted evidence is unreadable") || !strings.Contains(check.Guidance, "mio stop") {
+			t.Errorf("interrupted check = %#v", check)
 		}
 	})
 }

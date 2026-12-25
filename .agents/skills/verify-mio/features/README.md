@@ -71,9 +71,9 @@ user-visible behavior. It then uses exactly four H2 sections in this order.
 - [Provider selection](./provider-selection.md) covers `init`, provider
   listing/showing, ambiguity, and `provider switch` selection persistence.
 - [Runtime lifecycle](./runtime-lifecycle.md) covers `start`, forwarding,
-  `restart`, temporary deployments, conflicts, `stop`, and clean `recover`.
+  `restart`, temporary deployments, conflicts, and `stop`.
 - [Config imports](./config-imports.md) covers offline `config validate`,
   `config explain` before and after cache preparation, and `config build`.
 - [Diagnostics](./diagnostics.md) covers read-only `doctor` passes/warnings,
-  permission fault detection without repair, and clean `recover`/status exit
-  codes.
+  permission fault detection without repair, clean interrupted checks, and
+  status exit codes.

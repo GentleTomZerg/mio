@@ -19,6 +19,7 @@ var ErrIdentityMismatch = errors.New("process identity mismatch")
 var (
 	inspectProcess = platform.Inspect
 	listProcesses  = platform.List
+	commandLines   = platform.ListCommandLines
 	descendantPIDs = platform.DescendantPIDs
 )
 

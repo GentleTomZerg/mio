@@ -12,7 +12,7 @@ replaces the shell command surface without compatibility aliases.
 | --- | --- |
 | Configure a provider or understand a merge | [Configuration](configuration.md) |
 | Implement a command or choose an interface | [Architecture](architecture.md) |
-| Diagnose activation, DNS or rollback | [Lifecycle](lifecycle.md) |
+| Diagnose activation, DNS or cleanup | [Lifecycle](lifecycle.md) |
 | Build, test or migrate a machine | [Migration](migration.md) |
 | Revisit the scope of the rewrite | ADR 0002 (historical record, not included in this repository) |
 
@@ -49,11 +49,10 @@ arguments and invalid combinations produce usage errors.
 | `config validate [--provider NAME]` | Check inputs, rules and assembled structure offline. Describe the checks performed. Activation also requires upstream validation. |
 | `config explain [--provider NAME]` | Show cache provenance, modes, changes, skips, conflicts and required failures without printing values. |
 | `start [--provider NAME]` | Ensure the requested deployment is running and healthy. A temporary provider leaves selection intact. |
-| `stop` | Stop only the owned process, restore managed DNS and reconcile leftover state even if the process already exited. |
+| `stop` | Universal clean slate: stop verified owned processes, restore managed DNS, clear interrupted evidence and prune unreferenced generations. |
 | `restart [--provider NAME]` | Prepare first, then replace the owned process. Start if stopped. Does not change persisted selection. |
-| `status` | Report live identity, provider, generation, uptime, checks, warnings and recovery needs. |
+| `status` | Report live identity, provider, generation, uptime, checks, warnings and interrupted state. |
 | `doctor` | Inspect binary availability, paths, permissions, policy, cache, conflicts, interrupted operations and DNS ownership without fetching, elevating or repairing. |
-| `recover` | Reconcile an interrupted operation using recorded evidence. Report unresolved ownership or recovery failures. |
 | `logs [--follow] [--lines N]` | Read bounded runtime logs. Follow waits for more entries until interrupted. |
 | `version` | Print the mio build version without loading configuration. |
 
@@ -100,9 +99,10 @@ Use stable check identifiers so scripts can ignore presentation wording.
 
 Exit 0 for success including warnings, 1 for operational failure including
 stopped or unhealthy status, 2 for usage errors. A failed switch exits 1 even
-when rollback succeeds. Include the failed step, the provider and the recovery
-outcome. Exclude URLs carrying tokens, headers, controller secrets, raw
-configuration and unfiltered subprocess output from diagnostics.
+when cleanup succeeds. Include the failed step, the provider, whether the
+previous deployment is stopped or unchanged, and the next ordinary command.
+Exclude URLs carrying tokens, headers, controller secrets, raw configuration
+and unfiltered subprocess output from diagnostics.
 
 ## Acceptance criteria
 
@@ -111,6 +111,8 @@ configuration and unfiltered subprocess output from diagnostics.
   leave selection, generations, DNS, process and provider cache unchanged.
 - Every runtime contains exactly one provider. No mio metadata reaches mihomo.
 - A failed preparation leaves the previous instance serving traffic. Activation
-  failure follows [recovery rules](lifecycle.md#recovery).
+  failure follows [interrupted-state cleanup rules](lifecycle.md#interrupted-state-and-cleanup) and never relaunches the previous deployment.
 - A crash cannot silently turn a pending generation into a successful selection.
+  After a crash, every live owned process is discoverable from generation
+  runtime paths; `doctor` reports interrupted state and `stop` cleans it.
 - Required platform evidence and the cutover checklist live in [migration](migration.md).

@@ -4,7 +4,8 @@ Run one mihomo proxy runtime safely from the command line on macOS and Linux.
 
 `mio` builds a mihomo runtime for one provider, owns the mihomo process it
 starts, checks that traffic can actually pass, restores the system DNS it
-changed, and recovers interrupted operations. There is no daemon and no GUI:
+changed, and cleans up interrupted operations with doctor guidance and stop.
+There is no daemon and no GUI:
 each command does one job and exits. The owned mihomo process keeps running
 until you restart or stop it.
 
@@ -16,8 +17,8 @@ mihomo does the proxying. `mio` handles the operational work around it.
 | --- | --- |
 | Plain `mihomo` | You assemble the runtime, launch and stop the process, watch health, and remember DNS cleanup yourself. |
 | GUI clients such as Clash Verge or Mihomo Party | A desktop UI and its own profile store. Good when you want buttons; less suited to terminal, script, or repo-based workflows. |
-| Hand-written scripts | You can start a process. Process ownership, atomic config changes, rollback, and crash recovery are still your problem. |
-| **mio** | A small CLI that owns one mihomo process and makes changes conservatively, with inspectable state and recovery. |
+| Hand-written scripts | You can start a process. Process ownership, atomic config changes, healthy replacement, and cleanup after interruption are still your problem. |
+| **mio** | A small CLI that owns one mihomo process and makes changes conservatively, with inspectable state and one clean-up command. |
 
 What `mio` aims for:
 
@@ -25,12 +26,14 @@ What `mio` aims for:
   so groups and rules cannot silently reference nodes that are not loaded.
 - **Never break a working deployment.** Every change builds a new immutable
   generation, validates it, replaces the process, and checks health before
-  committing. Unhealthy candidates are rolled back.
+  committing. Unhealthy candidates are stopped; failed activation reports the
+  stopped deployment and the next ordinary command.
 - **Own only what it starts.** `mio` checks launch identity before signaling
   anything, never adopts a foreign mihomo process, and restores the DNS and
   process state it owns.
-- **Crash-safe and inspectable.** Each mutation records durable intent first.
-  Interrupted operations can be reconciled instead of guessed at.
+- **Crash-safe and inspectable.** Each mutation records durable evidence first.
+  After a crash, `doctor` explains what happened, `stop` cleans verified owned
+  artifacts, and mutations refuse to stack on interrupted state.
 - **Explicit, not magical.** No live reload, no hidden daemon, no guessing
   between providers when more than one exists.
 
@@ -117,10 +120,12 @@ flowchart LR
 - **Prepare.** A missing or unusable provider cache is fetched or repaired by
   an isolated mihomo instance with unique ports, no TUN, and no system DNS
   writes. A working deployment is not touched.
-- **Replace.** `start`, `restart`, and `switch` record intent in
+- **Replace.** `start`, `restart`, and `switch` record evidence in
   `pending.json`, launch or replace the owned process, and run readiness and
   proxy checks. State commits only after critical checks pass; otherwise the
-  previous deployment is restored, or recovery evidence is retained for later.
+  candidate is stopped, DNS is restored, the deployment is left stopped, and
+  the error gives the next command. Cleanup failures retain interrupted
+  evidence for `doctor` and `stop`.
 - **Own.** Before any signal, `mio` verifies the recorded process identity
   (PID, executable, start token, arguments) and refuses to touch an unrelated
   mihomo. On macOS it records the original resolver configuration in `dns.json`
@@ -178,10 +183,9 @@ are in [docs/configuration.md](docs/configuration.md#policy-grammar).
 | `mio provider switch NAME` | Prepare, validate, and change the persisted selection. While running, replaces the process only after checks pass. |
 | `mio start [--provider NAME]` | Ensure the selected (or temporary) deployment is running and healthy. Same healthy deployment is a no-op; another running provider is a conflict. |
 | `mio restart [--provider NAME]` | Build a fresh generation and replace the process (or start it if stopped). Never changes selection. |
-| `mio stop` | Stop only the verified owned process, restore managed DNS, and reconcile leftovers. |
-| `mio status` | Read-only running/healthy report with provider, generation, checks, warnings, and recovery needs. |
-| `mio doctor` | Read-only inspection of binary, paths, permissions, policy, cache, conflicts, recovery, DNS, and TUN. Never repairs. |
-| `mio recover` | Reconcile an interrupted operation from recorded evidence. Fix the cause reported by `doctor` first. |
+| `mio stop` | Universal clean slate: stop verified owned processes discovered from state and generation paths, restore managed DNS, clear interrupted evidence, and prune unreferenced generations. |
+| `mio status` | Read-only running/healthy report with provider, generation, checks, warnings, and interrupted state. |
+| `mio doctor` | Read-only inspection of binary, paths, permissions, policy, cache, conflicts, interrupted operations, DNS, and TUN. Never repairs. |
 | `mio version` | Print the build version without loading configuration. |
 
 For automation, `status`, `doctor`, `provider list/current/show`, and
@@ -208,11 +212,11 @@ allowed), `1` for operational failure, and `2` for usage errors. See
 ## Documentation
 
 - [GLOSSARY.md](GLOSSARY.md) — canonical terms: selection, deployment,
-  generation, owned process, recovery, and more
+  generation, owned process, interrupted state, and more
 - [docs/configuration.md](docs/configuration.md) — files, precedence, provider
   examples, import policy grammar, and merge rules
 - [docs/lifecycle.md](docs/lifecycle.md) — durable state, activation protocol,
-  privileges, health policy, DNS ownership, and recovery
+  privileges, health policy, DNS ownership, and interrupted-state cleanup
 - [docs/SPEC.md](docs/SPEC.md) — CLI contract, results, and acceptance criteria
 - [docs/architecture.md](docs/architecture.md) — package boundaries and
   internal interfaces

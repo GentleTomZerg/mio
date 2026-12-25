@@ -59,16 +59,16 @@ Obtaining a usable provider cache through an isolated mihomo run without touchin
 _Avoid_: subscription preparation, bootstrap
 
 **Pending operation**:
-Evidence that a mutation has begun but has not yet committed, sufficient to decide what to undo or finish after an interruption.
-_Avoid_: journal, transaction
+Durable evidence that a mutation was interrupted while in progress, recorded before external actions and used only for diagnosis and cleanup, never as executable intent to resume or undo automatically.
+_Avoid_: journal, transaction, recovery log
 
-**Recovery**:
-Reconciling state, the owned process and managed DNS after an interrupted or failed mutation, either by restoring the previous deployment or by completing cleanup.
-_Avoid_: repair, fixup
+**Interrupted state**:
+Evidence of an unfinished mutation, unaccounted live owned process or unresolved ownership that makes ordinary mutations refuse until `doctor` explains it and `stop` cleans it.
+_Avoid_: recovery needed, broken state, pending recovery
 
-**Reconciliation**:
-Bringing recorded state, the live process and managed DNS back into agreement without changing the intended outcome.
-_Avoid_: repair, cleanup
+**Stop cleanup**:
+Universal cleanup that stops verified owned processes discovered from state, pending evidence and generation runtime paths, restores managed DNS, clears interrupted evidence and prunes unreferenced generations while keeping selection and the committed deployment.
+_Avoid_: recovery, reconciliation, repair
 
 **Managed DNS**:
 The system resolver setting of one network service that mio may change during a deployment and must restore on stop.

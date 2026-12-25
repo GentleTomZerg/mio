@@ -107,10 +107,20 @@ func (p *stubProcess) Check(inst mihomo.Instance) (platform.ProcessIdentity, err
 func (p *stubProcess) Stop(ctx context.Context, inst mihomo.Instance) error {
 	p.stopCalls++
 	p.stopped = append(p.stopped, inst)
+	var err error
 	if p.stopHook != nil {
-		return p.stopHook(ctx, inst)
+		err = p.stopHook(ctx, inst)
+	} else {
+		err = p.stopErr
 	}
-	return p.stopErr
+	if err == nil {
+		for path, launched := range p.launched {
+			if launched.PID == inst.PID && (launched.StartToken == inst.StartToken || launched.StartToken == "" || inst.StartToken == "") {
+				delete(p.launched, path)
+			}
+		}
+	}
+	return err
 }
 
 func (p *stubProcess) Locate(_ context.Context, runtimePath string) ([]mihomo.Instance, error) {

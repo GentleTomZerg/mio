@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -51,7 +53,7 @@ func (c *cli) newRestartCommand() *cobra.Command {
 func (c *cli) newStopCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop",
-		Short: "Stop only the owned process and reconcile state",
+		Short: "Universal clean slate: stop verified owned processes and restore DNS",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return c.stop(cmd.Context(), cmd.OutOrStdout())
@@ -63,7 +65,7 @@ func (c *cli) newStatusCommand() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Report live identity, provider, generation, checks and recovery needs",
+		Short: "Report live identity, provider, generation, checks and interrupted state",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return c.status(cmd.Context(), cmd.OutOrStdout(), asJSON)
@@ -126,7 +128,23 @@ func (c *cli) stop(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	a := app.New(paths, config.Catalog{}, config.Preferences{})
+	catalog, catalogErr := config.LoadProviders(filepath.Join(paths.ConfigDir, "providers.yaml"))
+	if catalogErr != nil {
+		catalog = config.Catalog{}
+	}
+	prefs, prefsErr := config.LoadPreferences(filepath.Join(paths.ConfigDir, "mio.yaml"), config.PreferencesOptions{
+		HomeDir:    c.homeDir,
+		WorkingDir: c.workingDir,
+		GOOS:       runtime.GOOS,
+	})
+	if prefsErr != nil {
+		prefs = config.DefaultPreferencesFor(config.PreferencesOptions{
+			HomeDir:    c.homeDir,
+			WorkingDir: c.workingDir,
+			GOOS:       runtime.GOOS,
+		})
+	}
+	a := app.New(paths, catalog, prefs)
 	result, err := a.StopDetailed(ctx)
 	if err != nil {
 		return err
@@ -232,14 +250,14 @@ func writeStatus(out io.Writer, status app.Status) error {
 			}
 		}
 	}
-	recovery := "no"
-	if status.RecoveryNeeded {
-		recovery = "yes"
+	interrupted := "no"
+	if status.Interrupted {
+		interrupted = "yes"
 	}
-	if _, err := fmt.Fprintf(out, "Recovery needed: %s\n", recovery); err != nil {
+	if _, err := fmt.Fprintf(out, "Interrupted: %s\n", interrupted); err != nil {
 		return err
 	}
-	for _, reason := range status.Recovery {
+	for _, reason := range status.InterruptedReasons {
 		if _, err := fmt.Fprintf(out, "  %s\n", reason); err != nil {
 			return err
 		}

@@ -61,7 +61,7 @@ path and invoked explicitly to avoid shadowing.
 | 4. State | Generations, locking, pending operations and DNS records | Use temporary directories and independent processes for lock contention. Inject crashes around each durable write. |
 | 5. Subscriptions | Cache access and verified isolated bootstrap | Test missing, stale, unreadable and malformed input, custom headers, timeouts and preservation of an active deployment. |
 | 6. Runtime | Owned process, controller, privilege and DNS adapters | Exercise the real binary on both OSes. Verify no foreign process is stopped, original DNS survives restart and external DNS changes are preserved. |
-| 7. Workflows | Health checks, switching, restart, rollback and recovery | Fake adapters fail each step including rollback. Verify deadline, warning-only success, idempotence, selected versus deployed provider and recovery after interrupted stop. |
+| 7. Workflows | Health checks, switching, restart, failure cleanup and interrupted-state handling | Fake adapters fail each step including cleanup. Verify deadline, warning-only success, idempotence, selected versus deployed provider and cleanup after interrupted stop. |
 | 8. Release | Examples, Makefile, installation, docs and cutover | Complete the machine checklist below. Retire the old engine, shell helpers and obsolete tests only after replacement coverage passes. |
 
 Use [architecture](architecture.md) for package boundaries. Behavioral cases
@@ -131,14 +131,14 @@ commands, which remain usable. Install with `make install` or
 - [ ] Test a temporary provider, switch, restart and repeated stop.
       Verify persistent selection and exact DNS restoration. Confirm a failed
       preparation leaves the current working instance untouched.
-- [ ] Test isolated recovery and confirm no unexpected pending records or
+- [ ] Test isolated interrupted-state cleanup with `doctor` and `stop` and confirm no unexpected pending records or
       credentials in diagnostic output. Confirm state and logs are private.
 - [ ] Remove the `mio.sh` source line and the `setproxy`/`unsetproxy` aliases.
       Update current README, repository links and operating instructions at
       release.
 
 To revert, stop the new managed instance and check the recorded DNS settings.
-Use doctor and recover if interrupted. Resolve uncertain ownership before
+Use `doctor` and `stop` if interrupted. Resolve uncertain ownership before
 starting the old process. Restore the old shell initialization, private inputs
 and original upstream home. Open a fresh shell and use the previous start
-command. Keep recovery evidence until the old deployment is verified.
+command. Keep interrupted evidence until the old deployment is verified.

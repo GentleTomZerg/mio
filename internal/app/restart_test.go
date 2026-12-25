@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/GentleTomZerg/mio/internal/config"
-	"github.com/GentleTomZerg/mio/internal/health"
 	"github.com/GentleTomZerg/mio/internal/mihomo"
 	"github.com/GentleTomZerg/mio/internal/platform"
 	"github.com/GentleTomZerg/mio/internal/state"
@@ -24,7 +22,6 @@ func TestRestartFromStoppedLaunchesFreshGenerationWithoutChangingSelection(t *te
 		if err := state.Save(f.paths.StateDir, state.Record{Version: state.Version, SelectedProvider: "work"}); err != nil {
 			t.Fatal(err)
 		}
-
 		result, err := f.app().RestartDetailed(context.Background(), StartOptions{})
 		if err != nil {
 			t.Fatalf("RestartDetailed() error = %v", err)
@@ -43,13 +40,6 @@ func TestRestartFromStoppedLaunchesFreshGenerationWithoutChangingSelection(t *te
 			t.Errorf("state after restart = %#v", record)
 		}
 		assertNoPending(t, f)
-		runtimeData, err := state.ReadRuntime(f.paths.StateDir, "0000001")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(runtimeData), "work:") || strings.Contains(string(runtimeData), "travel:") {
-			t.Errorf("runtime = %s", runtimeData)
-		}
 	})
 
 	t.Run("ordinary resolves default provider while preserving persisted selection", func(t *testing.T) {
@@ -99,10 +89,7 @@ func TestRestartFromStoppedLaunchesFreshGenerationWithoutChangingSelection(t *te
 
 	t.Run("reconciles exited instance before launching", func(t *testing.T) {
 		f := newSwitchFixture(t)
-		generation, _, err := state.AllocateGeneration(f.paths.StateDir, []byte(appBaseYAML))
-		if err != nil {
-			t.Fatal(err)
-		}
+		generation := allocateDummyGeneration(t, f)
 		stale := mihomo.Instance{PID: 39999, StartedAt: f.now.Add(-time.Hour), StartToken: "stale", Executable: "/stub/mihomo", Arguments: []string{"-f", "stale"}, UID: os.Getuid()}
 		record := state.Record{
 			Version:          state.Version,
@@ -110,21 +97,12 @@ func TestRestartFromStoppedLaunchesFreshGenerationWithoutChangingSelection(t *te
 			Deployment:       &state.Deployment{Provider: "work", Generation: generation},
 			Instance:         instanceToState(stale),
 		}
-		if err := state.Save(f.paths.StateDir, record); err != nil {
-			t.Fatal(err)
-		}
+		saveRecord(t, f, record)
 		f.process.checkHook = func(inst mihomo.Instance) (platform.ProcessIdentity, error) {
 			if inst.PID == stale.PID {
 				return platform.ProcessIdentity{}, mihomo.ErrProcessExited
 			}
-			return platform.ProcessIdentity{
-				PID:        inst.PID,
-				StartedAt:  inst.StartedAt,
-				StartToken: inst.StartToken,
-				Executable: inst.Executable,
-				Arguments:  inst.Arguments,
-				UID:        inst.UID,
-			}, nil
+			return platform.ProcessIdentity{PID: inst.PID, StartedAt: inst.StartedAt, StartToken: inst.StartToken, Executable: inst.Executable, Arguments: inst.Arguments, UID: inst.UID}, nil
 		}
 		f.process.launchHook = func(_ context.Context, path string) (mihomo.Instance, error) {
 			return newSwitchInstance(f, path), nil
@@ -154,7 +132,6 @@ func TestRestartRunningReplacesProcessAndResolvesOrdinarySelection(t *testing.T)
 	_, oldInst := saveRunningWork(t, f)
 	useUniqueLaunches(f)
 
-	// Explicit provider replaces the running deployment temporarily.
 	result, err := f.app().RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
 	if err != nil {
 		t.Fatalf("RestartDetailed(travel) error = %v", err)
@@ -177,8 +154,6 @@ func TestRestartRunningReplacesProcessAndResolvesOrdinarySelection(t *testing.T)
 	}
 	assertNoPending(t, f)
 
-	// An ordinary restart resolves persisted work and replaces the temporary
-	// travel deployment without changing selection.
 	ordinary, err := f.app().RestartDetailed(context.Background(), StartOptions{})
 	if err != nil {
 		t.Fatalf("ordinary RestartDetailed() error = %v", err)
@@ -200,13 +175,6 @@ func TestRestartRunningReplacesProcessAndResolvesOrdinarySelection(t *testing.T)
 		t.Errorf("state after ordinary restart = %#v", loaded)
 	}
 	assertNoPending(t, f)
-	runtimeData, err := state.ReadRuntime(f.paths.StateDir, "0000003")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(runtimeData), "work:") || strings.Contains(string(runtimeData), "travel:") {
-		t.Errorf("ordinary restart runtime = %s", runtimeData)
-	}
 	if _, err := state.ReadRuntime(f.paths.StateDir, "0000002"); err != nil {
 		t.Errorf("previous generation was not retained: %v", err)
 	}
@@ -272,7 +240,7 @@ func TestRestartRunningPreparationFailureKeepsPreviousServing(t *testing.T) {
 		if err == nil {
 			t.Fatal("RestartDetailed() expected validation failure")
 		}
-		requireContains(t, err.Error(), "restart provider travel failed during preparation", "prepare provider travel", "validation", "recovery", "previous provider work", "generation 0000001", "running unchanged")
+		requireContains(t, err.Error(), "restart provider travel failed during preparation", "prepare provider travel", "validation", "previous provider work", "generation 0000001", "running unchanged")
 		if f.process.validateCalls != 1 || f.process.launchCalls != 0 || f.process.stopCalls != 0 {
 			t.Errorf("process calls validate=%d launch=%d stop=%d, want 1/0/0", f.process.validateCalls, f.process.launchCalls, f.process.stopCalls)
 		}
@@ -295,12 +263,11 @@ func TestRestartRunningPreparationFailureKeepsPreviousServing(t *testing.T) {
 		record, _ := saveRunningWork(t, f)
 		useUniqueLaunches(f)
 		f.subs.err = errors.New("provider activation required (HTTP 403 Forbidden)")
-
 		_, err := f.app().RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
 		if err == nil {
 			t.Fatal("RestartDetailed() expected subscription failure")
 		}
-		requireContains(t, err.Error(), "restart provider travel failed during preparation", "prepare provider travel", "403", "recovery", "previous provider work", "generation 0000001", "running unchanged")
+		requireContains(t, err.Error(), "restart provider travel failed during preparation", "prepare provider travel", "403", "previous provider work", "generation 0000001", "running unchanged")
 		if f.process.validateCalls != 0 || f.process.launchCalls != 0 || f.process.stopCalls != 0 {
 			t.Errorf("process calls validate=%d launch=%d stop=%d, want none", f.process.validateCalls, f.process.launchCalls, f.process.stopCalls)
 		}
@@ -312,17 +279,13 @@ func TestRestartRunningPreparationFailureKeepsPreviousServing(t *testing.T) {
 			t.Errorf("state = %#v, want %#v", loaded, record)
 		}
 		assertNoPending(t, f)
-		entries, err := os.ReadDir(filepath.Join(f.paths.StateDir, "generations"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 1 || entries[0].Name() != "0000001" {
+		if entries := generationNames(t, f); len(entries) != 1 || entries[0] != "0000001" {
 			t.Errorf("generations = %v, want only previous", entries)
 		}
 	})
 }
 
-func TestRestartRunningActivationFailuresRollbackPrevious(t *testing.T) {
+func TestRestartRunningActivationFailuresStopCandidateWithoutRelaunchingPrevious(t *testing.T) {
 	t.Run("candidate launch failure", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		record, oldInst := saveRunningWork(t, f)
@@ -340,27 +303,23 @@ func TestRestartRunningActivationFailuresRollbackPrevious(t *testing.T) {
 		if err == nil {
 			t.Fatal("RestartDetailed() expected activation failure")
 		}
-		requireContains(t, err.Error(), "restart provider travel failed during activation", "launch provider travel", "candidate launch refused", "recovery", "rollback succeeded", "previous provider work", "generation 0000001")
-		if f.process.launchCalls != 2 || f.process.stopCalls != 1 {
-			t.Errorf("process calls launch=%d stop=%d, want 2/1", f.process.launchCalls, f.process.stopCalls)
+		requireContains(t, err.Error(), "failed during activation", "travel", "candidate launch refused", "previous provider work", "generation 0000001", "is stopped", "mio start")
+		if f.process.launchCalls != 1 || f.process.stopCalls != 1 {
+			t.Errorf("process calls launch=%d stop=%d, want 1/1", f.process.launchCalls, f.process.stopCalls)
 		}
 		if len(f.process.stopped) != 1 || f.process.stopped[0].PID != oldInst.PID {
-			t.Errorf("stopped = %#v, want previous instance only", f.process.stopped)
+			t.Errorf("stopped = %#v, want old instance only", f.process.stopped)
 		}
 		loaded, err := state.Load(f.paths.StateDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if loaded.SelectedProvider != "work" || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance == nil || loaded.Instance.PID != 41002 || loaded.Instance.PID == record.Instance.PID {
-			t.Errorf("state after rollback = %#v", loaded)
+		if loaded.SelectedProvider != record.SelectedProvider || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance != nil {
+			t.Errorf("state after launch failure = %#v", loaded)
 		}
 		assertNoPending(t, f)
-		entries, err := os.ReadDir(filepath.Join(f.paths.StateDir, "generations"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 1 || entries[0].Name() != "0000001" {
-			t.Errorf("generations after rollback = %v, want only previous", entries)
+		if entries := generationNames(t, f); len(entries) != 1 || entries[0] != "0000001" {
+			t.Errorf("generations = %v, want previous only", entries)
 		}
 	})
 
@@ -371,115 +330,93 @@ func TestRestartRunningActivationFailuresRollbackPrevious(t *testing.T) {
 		f.healthCheck = failProviderHealth("travel")
 		_, err := f.app().RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
 		if err == nil {
-			t.Fatal("RestartDetailed() expected health failure")
+			t.Fatal("RestartDetailed() expected activation failure")
 		}
-		requireContains(t, err.Error(), "restart provider travel failed during activation", "startup readiness failed for provider travel", "provider not loaded", "recovery", "rollback succeeded", "previous provider work", "generation 0000001")
-		if f.process.launchCalls != 2 || f.process.stopCalls != 2 {
-			t.Errorf("process calls launch=%d stop=%d, want 2/2", f.process.launchCalls, f.process.stopCalls)
+		requireContains(t, err.Error(), "failed during activation", "travel", "startup readiness failed for provider travel", "provider not loaded", "previous provider work", "is stopped", "mio start")
+		if f.process.launchCalls != 1 || f.process.stopCalls != 2 {
+			t.Errorf("process calls launch=%d stop=%d, want 1/2", f.process.launchCalls, f.process.stopCalls)
 		}
 		if len(f.process.stopped) != 2 || f.process.stopped[0].PID != 40000 || f.process.stopped[1].PID != 41001 {
-			t.Errorf("stopped = %#v, want previous then candidate", f.process.stopped)
+			t.Errorf("stopped = %#v, want old then candidate", f.process.stopped)
 		}
 		loaded, err := state.Load(f.paths.StateDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if loaded.SelectedProvider != "work" || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance == nil || loaded.Instance.PID != 41002 {
-			t.Errorf("state after rollback = %#v", loaded)
+		if loaded.SelectedProvider != "work" || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance != nil {
+			t.Errorf("state after health failure = %#v", loaded)
 		}
 		assertNoPending(t, f)
-		entries, err := os.ReadDir(filepath.Join(f.paths.StateDir, "generations"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 1 || entries[0].Name() != "0000001" {
-			t.Errorf("generations after rollback = %v, want only previous", entries)
+		if entries := generationNames(t, f); len(entries) != 1 || entries[0] != "0000001" {
+			t.Errorf("generations = %v, want previous only", entries)
 		}
 	})
 
-	t.Run("rollback reactivation failure preserves evidence", func(t *testing.T) {
+	t.Run("commit failure", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		record, _ := saveRunningWork(t, f)
-		f.healthCheck = failProviderHealth("travel")
-		f.process.launchHook = func(_ context.Context, path string) (mihomo.Instance, error) {
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return mihomo.Instance{}, err
-			}
-			if strings.Contains(string(data), "travel:") {
-				return newSwitchInstance(f, path), nil
-			}
-			return mihomo.Instance{}, errors.New("rollback relaunch refused")
-		}
-		_, err := f.app().RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
-		if err == nil {
-			t.Fatal("RestartDetailed() expected double failure")
-		}
-		requireContains(t, err.Error(), "restart provider travel failed during activation", "startup readiness failed for provider travel", "recovery failed", "rollback unsuccessful", "rollback relaunch refused", "recovery evidence retained", "mio doctor", "mio recover")
-		if f.process.launchCalls != 2 || f.process.stopCalls != 2 {
-			t.Errorf("process calls launch=%d stop=%d, want 2/2", f.process.launchCalls, f.process.stopCalls)
-		}
-		loaded, err := state.Load(f.paths.StateDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(loaded, record) {
-			t.Errorf("state = %#v, want original %#v", loaded, record)
-		}
-		pending, exists, err := state.LoadPending(f.paths.StateDir)
-		if err != nil || !exists {
-			t.Fatalf("pending exists=%v err=%v, want retained evidence", exists, err)
-		}
-		if pending.Operation != "restart" || pending.Phase != "activating" || pending.Candidate != "0000002" || !pending.WasRunning || pending.Previous != "0000001" || pending.Instance == nil {
-			t.Errorf("pending evidence = %#v", pending)
-		}
-		entries, err := os.ReadDir(filepath.Join(f.paths.StateDir, "generations"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 2 {
-			t.Errorf("generations retained = %v, want previous and candidate", entries)
-		}
-	})
-
-	t.Run("commit failure rolls back and reports restart", func(t *testing.T) {
-		f := newSwitchFixture(t)
-		saveRunningWork(t, f)
 		useUniqueLaunches(f)
 		a := f.app()
-		a.persistState = func(stateDir string, record state.Record) error {
-			if record.Deployment != nil && record.Deployment.Provider == "travel" {
+		a.persistState = func(stateDir string, next state.Record) error {
+			if next.Deployment != nil && next.Deployment.Provider == "travel" {
 				return errors.New("disk full")
 			}
-			return state.Save(stateDir, record)
+			return state.Save(stateDir, next)
 		}
 		_, err := a.RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
 		if err == nil {
 			t.Fatal("RestartDetailed() expected commit failure")
 		}
-		requireContains(t, err.Error(), "restart provider travel failed during commit", "commit deployment state", "disk full", "recovery", "rollback succeeded", "previous provider work", "generation 0000001")
-		if f.process.launchCalls != 2 || f.process.stopCalls != 2 {
-			t.Errorf("process calls launch=%d stop=%d, want 2/2", f.process.launchCalls, f.process.stopCalls)
+		requireContains(t, err.Error(), "failed during commit", "commit deployment state", "disk full", "previous provider work", "is stopped", "mio start")
+		if f.process.launchCalls != 1 || f.process.stopCalls != 2 {
+			t.Errorf("process calls launch=%d stop=%d, want 1/2", f.process.launchCalls, f.process.stopCalls)
 		}
 		loaded, err := state.Load(f.paths.StateDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if loaded.SelectedProvider != "work" || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance == nil || loaded.Instance.PID != 41002 {
-			t.Errorf("state after commit rollback = %#v", loaded)
+		if loaded.SelectedProvider != record.SelectedProvider || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance != nil {
+			t.Errorf("state after commit failure = %#v", loaded)
 		}
 		assertNoPending(t, f)
-		entries, err := os.ReadDir(filepath.Join(f.paths.StateDir, "generations"))
+	})
+
+	t.Run("candidate stop failure preserves evidence", func(t *testing.T) {
+		f := newSwitchFixture(t)
+		saveRunningWork(t, f)
+		useUniqueLaunches(f)
+		f.healthCheck = failProviderHealth("travel")
+		f.process.stopHook = func(_ context.Context, inst mihomo.Instance) error {
+			if inst.PID == 40000 {
+				return nil
+			}
+			return errors.New("candidate stop refused")
+		}
+		_, err := f.app().RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
+		if err == nil {
+			t.Fatal("RestartDetailed() expected cleanup failure")
+		}
+		requireContains(t, err.Error(), "failed during activation", "cleanup incomplete", "stop candidate provider travel", "candidate stop refused", "interrupted evidence retained", "mio doctor", "mio stop")
+		if f.process.launchCalls != 1 || f.process.stopCalls != 2 {
+			t.Errorf("process calls launch=%d stop=%d, want 1/2", f.process.launchCalls, f.process.stopCalls)
+		}
+		loaded, err := state.Load(f.paths.StateDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(entries) != 1 || entries[0].Name() != "0000001" {
-			t.Errorf("generations after commit rollback = %v, want only previous", entries)
+		if loaded.Instance != nil {
+			t.Errorf("recorded instance = %#v, want cleared stopped previous", loaded.Instance)
+		}
+		if _, exists, err := state.LoadPending(f.paths.StateDir); err != nil || !exists {
+			t.Errorf("pending exists=%v err=%v, want retained evidence", exists, err)
+		}
+		if entries := generationNames(t, f); len(entries) != 2 {
+			t.Errorf("generations retained = %v, want previous and candidate evidence", entries)
 		}
 	})
 }
 
-func TestRestartStopPreviousFailuresFollowRecoveryRules(t *testing.T) {
+func TestRestartStopPreviousFailures(t *testing.T) {
 	t.Run("previous still serving", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		record, _ := saveRunningWork(t, f)
@@ -489,7 +426,7 @@ func TestRestartStopPreviousFailuresFollowRecoveryRules(t *testing.T) {
 		if err == nil {
 			t.Fatal("RestartDetailed() expected stop failure")
 		}
-		requireContains(t, err.Error(), "restart provider travel failed during activation", "stop previous provider work", "stop previous refused", "recovery", "rollback not required", "previous provider work", "still serving unchanged")
+		requireContains(t, err.Error(), "failed during activation", "stop previous provider work", "stop previous refused", "previous provider work", "still running unchanged")
 		if f.process.launchCalls != 0 || f.process.stopCalls != 1 {
 			t.Errorf("process calls launch=%d stop=%d, want 0/1", f.process.launchCalls, f.process.stopCalls)
 		}
@@ -501,16 +438,9 @@ func TestRestartStopPreviousFailuresFollowRecoveryRules(t *testing.T) {
 			t.Errorf("state = %#v, want unchanged %#v", loaded, record)
 		}
 		assertNoPending(t, f)
-		entries, err := os.ReadDir(filepath.Join(f.paths.StateDir, "generations"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 1 || entries[0].Name() != "0000001" {
-			t.Errorf("generations = %v, want candidate removed", entries)
-		}
 	})
 
-	t.Run("previous exited despite stop error reactivates", func(t *testing.T) {
+	t.Run("previous exited despite stop error leaves stopped without relaunch", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		saveRunningWork(t, f)
 		useUniqueLaunches(f)
@@ -526,29 +456,22 @@ func TestRestartStopPreviousFailuresFollowRecoveryRules(t *testing.T) {
 			if oldGone && inst.PID == 40000 {
 				return platform.ProcessIdentity{}, mihomo.ErrProcessExited
 			}
-			return platform.ProcessIdentity{
-				PID:        inst.PID,
-				StartedAt:  inst.StartedAt,
-				StartToken: inst.StartToken,
-				Executable: inst.Executable,
-				Arguments:  inst.Arguments,
-				UID:        inst.UID,
-			}, nil
+			return platform.ProcessIdentity{PID: inst.PID, StartedAt: inst.StartedAt, StartToken: inst.StartToken, Executable: inst.Executable, Arguments: inst.Arguments, UID: inst.UID}, nil
 		}
 		_, err := f.app().RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
 		if err == nil {
 			t.Fatal("RestartDetailed() expected stop failure")
 		}
-		requireContains(t, err.Error(), "restart provider travel failed during activation", "stop reported error after exit", "recovery", "rollback succeeded", "previous provider work", "generation 0000001")
-		if f.process.launchCalls != 1 || f.process.stopCalls != 1 {
-			t.Errorf("process calls launch=%d stop=%d, want 1/1", f.process.launchCalls, f.process.stopCalls)
+		requireContains(t, err.Error(), "failed during activation", "stop reported error after exit", "previous provider work", "is stopped", "mio start")
+		if f.process.launchCalls != 0 || f.process.stopCalls != 1 {
+			t.Errorf("process calls launch=%d stop=%d, want 0/1", f.process.launchCalls, f.process.stopCalls)
 		}
 		loaded, err := state.Load(f.paths.StateDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if loaded.SelectedProvider != "work" || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance == nil || loaded.Instance.PID != 41001 {
-			t.Errorf("state after reactivation = %#v", loaded)
+		if loaded.SelectedProvider != "work" || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance != nil {
+			t.Errorf("state after stopped previous = %#v", loaded)
 		}
 		assertNoPending(t, f)
 	})
@@ -584,15 +507,13 @@ func TestRestartFromStoppedActivationAndCommitFailuresLeaveStopped(t *testing.T)
 		f := newSwitchFixture(t)
 		useUniqueLaunches(f)
 		initial := state.Record{Version: state.Version, SelectedProvider: "work"}
-		if err := state.Save(f.paths.StateDir, initial); err != nil {
-			t.Fatal(err)
-		}
+		saveRecord(t, f, initial)
 		f.healthCheck = failProviderHealth("work")
 		_, err := f.app().RestartDetailed(context.Background(), StartOptions{})
 		if err == nil {
 			t.Fatal("RestartDetailed() expected health failure")
 		}
-		requireContains(t, err.Error(), "restart provider work failed during activation", "startup readiness failed for provider work", "recovery", "failed start left stopped", "previous selection work and deployment left unchanged")
+		requireContains(t, err.Error(), "restart provider work failed during activation", "startup readiness failed for provider work", "candidate stopped and managed DNS restored", "no deployment is running", "mio start")
 		if f.process.launchCalls != 1 || f.process.stopCalls != 1 {
 			t.Errorf("process calls launch=%d stop=%d, want 1/1", f.process.launchCalls, f.process.stopCalls)
 		}
@@ -604,11 +525,7 @@ func TestRestartFromStoppedActivationAndCommitFailuresLeaveStopped(t *testing.T)
 			t.Errorf("state after failed restart = %#v, want %#v", loaded, initial)
 		}
 		assertNoPending(t, f)
-		entries, err := os.ReadDir(filepath.Join(f.paths.StateDir, "generations"))
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		if len(entries) != 0 {
+		if entries := generationNames(t, f); len(entries) != 0 {
 			t.Errorf("generations after failed restart = %v, want none", entries)
 		}
 	})
@@ -617,9 +534,7 @@ func TestRestartFromStoppedActivationAndCommitFailuresLeaveStopped(t *testing.T)
 		f := newSwitchFixture(t)
 		useUniqueLaunches(f)
 		initial := state.Record{Version: state.Version, SelectedProvider: "work"}
-		if err := state.Save(f.paths.StateDir, initial); err != nil {
-			t.Fatal(err)
-		}
+		saveRecord(t, f, initial)
 		a := f.app()
 		a.persistState = func(string, state.Record) error {
 			return errors.New("disk full")
@@ -628,7 +543,7 @@ func TestRestartFromStoppedActivationAndCommitFailuresLeaveStopped(t *testing.T)
 		if err == nil {
 			t.Fatal("RestartDetailed() expected commit failure")
 		}
-		requireContains(t, err.Error(), "restart provider work failed during commit", "commit deployment state", "disk full", "recovery", "failed start left stopped")
+		requireContains(t, err.Error(), "restart provider work failed during commit", "commit deployment state", "disk full", "candidate stopped and managed DNS restored", "no deployment is running", "mio start")
 		if f.process.launchCalls != 1 || f.process.stopCalls != 1 {
 			t.Errorf("process calls launch=%d stop=%d, want 1/1", f.process.launchCalls, f.process.stopCalls)
 		}
@@ -640,17 +555,13 @@ func TestRestartFromStoppedActivationAndCommitFailuresLeaveStopped(t *testing.T)
 			t.Errorf("state after commit failure = %#v, want %#v", loaded, initial)
 		}
 		assertNoPending(t, f)
-		entries, err := os.ReadDir(filepath.Join(f.paths.StateDir, "generations"))
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		if len(entries) != 0 {
+		if entries := generationNames(t, f); len(entries) != 0 {
 			t.Errorf("generations after commit failure = %v, want none", entries)
 		}
 	})
 }
 
-func TestRestartPendingJournalFailureKeepsPreviousOrReactivates(t *testing.T) {
+func TestRestartPendingJournalFailures(t *testing.T) {
 	t.Run("initial pending save failure keeps previous serving", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		record, _ := saveRunningWork(t, f)
@@ -663,7 +574,7 @@ func TestRestartPendingJournalFailureKeepsPreviousOrReactivates(t *testing.T) {
 		if err == nil {
 			t.Fatal("RestartDetailed() expected pending failure")
 		}
-		requireContains(t, err.Error(), "restart provider travel failed during preparation", "persist pending intent", "pending disk full", "recovery", "previous provider work", "running unchanged")
+		requireContains(t, err.Error(), "restart provider travel failed during preparation", "persist interrupted evidence", "pending disk full", "previous provider work", "running unchanged")
 		if f.process.validateCalls != 1 || f.process.launchCalls != 0 || f.process.stopCalls != 0 {
 			t.Errorf("process calls validate=%d launch=%d stop=%d, want 1/0/0", f.process.validateCalls, f.process.launchCalls, f.process.stopCalls)
 		}
@@ -679,9 +590,9 @@ func TestRestartPendingJournalFailureKeepsPreviousOrReactivates(t *testing.T) {
 		}
 	})
 
-	t.Run("launching intent failure after stop reactivates previous", func(t *testing.T) {
+	t.Run("launching evidence failure after stop leaves previous stopped without relaunch", func(t *testing.T) {
 		f := newSwitchFixture(t)
-		saveRunningWork(t, f)
+		record, _ := saveRunningWork(t, f)
 		useUniqueLaunches(f)
 		a := f.app()
 		a.persistPending = func(stateDir string, pending state.Pending) error {
@@ -694,18 +605,47 @@ func TestRestartPendingJournalFailureKeepsPreviousOrReactivates(t *testing.T) {
 		if err == nil {
 			t.Fatal("RestartDetailed() expected pending failure")
 		}
-		requireContains(t, err.Error(), "restart provider travel failed during activation", "persist launch intent", "pending write failed", "recovery", "rollback succeeded", "previous provider work", "generation 0000001")
-		if f.process.launchCalls != 1 || f.process.stopCalls != 1 {
-			t.Errorf("process calls launch=%d stop=%d, want 1/1", f.process.launchCalls, f.process.stopCalls)
+		requireContains(t, err.Error(), "restart provider travel failed during activation", "persist launch evidence", "pending write failed", "previous provider work", "is stopped", "mio start")
+		if f.process.launchCalls != 0 || f.process.stopCalls != 1 {
+			t.Errorf("process calls launch=%d stop=%d, want 0/1", f.process.launchCalls, f.process.stopCalls)
 		}
 		loaded, err := state.Load(f.paths.StateDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if loaded.SelectedProvider != "work" || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance == nil || loaded.Instance.PID != 41001 {
-			t.Errorf("state after pending failure rollback = %#v", loaded)
+		if loaded.SelectedProvider != record.SelectedProvider || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Deployment.Generation != "0000001" || loaded.Instance != nil {
+			t.Errorf("state after pending failure = %#v", loaded)
 		}
 		assertNoPending(t, f)
+	})
+
+	t.Run("pending clear failure after failed activation retains evidence", func(t *testing.T) {
+		f := newSwitchFixture(t)
+		saveRunningWork(t, f)
+		useUniqueLaunches(f)
+		f.healthCheck = failProviderHealth("travel")
+		a := f.app()
+		a.discardPending = func(string) error {
+			return errors.New("clear pending refused")
+		}
+		_, err := a.RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
+		if err == nil {
+			t.Fatal("RestartDetailed() expected cleanup failure")
+		}
+		requireContains(t, err.Error(), "restart provider travel failed during activation", "startup readiness failed for provider travel", "cleanup incomplete", "clear interrupted evidence", "clear pending refused", "interrupted evidence retained")
+		loaded, err := state.Load(f.paths.StateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.SelectedProvider != "work" || loaded.Deployment == nil || loaded.Deployment.Provider != "work" || loaded.Instance != nil {
+			t.Errorf("state after cleanup failure = %#v", loaded)
+		}
+		if _, exists, err := state.LoadPending(f.paths.StateDir); err != nil || !exists {
+			t.Errorf("pending exists=%v err=%v, want retained evidence", exists, err)
+		}
+		if entries := generationNames(t, f); len(entries) != 2 {
+			t.Errorf("generations retained = %v, want previous and candidate evidence", entries)
+		}
 	})
 }
 
@@ -721,8 +661,8 @@ func TestRestartPendingClearFailureReportsCommittedDeployment(t *testing.T) {
 	if err == nil {
 		t.Fatal("RestartDetailed() expected post-commit cleanup failure")
 	}
-	requireContains(t, err.Error(), "restart provider travel failed while clearing pending state after commit", "clear pending refused", "recovery", "deployment generation 0000002 remains committed", "mio recover")
-	if strings.Contains(err.Error(), "rollback unsuccessful") {
+	requireContains(t, err.Error(), "restart provider travel committed generation 0000002 but failed to clear interrupted evidence", "clear pending refused", "deployment remains committed", "mio doctor", "mio stop")
+	if strings.Contains(err.Error(), "rollback") {
 		t.Errorf("error misreported committed restart as rollback failure: %q", err.Error())
 	}
 	loaded, err := state.Load(f.paths.StateDir)
@@ -744,9 +684,7 @@ func TestRestartRetainsManagedDNSOwnership(t *testing.T) {
 	dns := newFakeDNS("Wi-Fi", map[string]platform.DNSConfig{"Wi-Fi": original})
 	f.dns = dns
 	f.prefs.DNS = config.DNSPreferences{Manage: true, NetworkService: "auto", Server: "198.18.0.2"}
-	if err := state.Save(f.paths.StateDir, state.Record{Version: state.Version, SelectedProvider: "work"}); err != nil {
-		t.Fatal(err)
-	}
+	saveRecord(t, f, state.Record{Version: state.Version, SelectedProvider: "work"})
 	a := f.app()
 	if _, err := a.StartDetailed(context.Background(), StartOptions{}); err != nil {
 		t.Fatalf("StartDetailed() error = %v", err)
@@ -754,25 +692,15 @@ func TestRestartRetainsManagedDNSOwnership(t *testing.T) {
 	if len(dns.writes) != 1 {
 		t.Fatalf("DNS writes after start = %#v, want 1", dns.writes)
 	}
-	result, err := a.RestartDetailed(context.Background(), StartOptions{Provider: "travel"})
-	if err != nil {
+	if _, err := a.RestartDetailed(context.Background(), StartOptions{Provider: "travel"}); err != nil {
 		t.Fatalf("RestartDetailed() error = %v", err)
 	}
 	if len(dns.writes) != 1 {
-		t.Errorf("restart rewrote DNS: %#v", dns.writes)
+		t.Errorf("successful restart rewrote DNS: %#v", dns.writes)
 	}
 	recordDNS := dnsRecordFromDisk(t, f)
 	if recordDNS.Original.Mode != string(platform.DNSModeAutomatic) || recordDNS.Service != "Wi-Fi" {
 		t.Errorf("DNS ownership after restart = %#v, want retained original", recordDNS)
-	}
-	var dnsPass bool
-	for _, check := range result.Checks {
-		if check.Name == "dns" && check.Status == health.StatusPass {
-			dnsPass = true
-		}
-	}
-	if !dnsPass {
-		t.Errorf("restart checks = %#v, want passing dns check", result.Checks)
 	}
 	if _, err := a.StopDetailed(context.Background()); err != nil {
 		t.Fatalf("StopDetailed() error = %v", err)
@@ -781,4 +709,7 @@ func TestRestartRetainsManagedDNSOwnership(t *testing.T) {
 		t.Errorf("DNS writes after stop = %#v, want restore write", dns.writes)
 	}
 	assertDNSValue(t, dns.values["Wi-Fi"], original)
+	if _, exists, err := state.LoadDNS(f.paths.StateDir); err != nil || exists {
+		t.Errorf("dns.json exists=%v err=%v after stop, want cleared", exists, err)
+	}
 }

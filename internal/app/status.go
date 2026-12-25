@@ -14,18 +14,18 @@ import (
 
 // Status is the read-only runtime report returned by Status.
 type Status struct {
-	Running          bool                 `json:"running"`
-	Healthy          bool                 `json:"healthy"`
-	SelectedProvider string               `json:"selected_provider"`
-	DeployedProvider string               `json:"deployed_provider"`
-	Generation       string               `json:"generation"`
-	PID              int                  `json:"pid,omitempty"`
-	StartedAt        string               `json:"started_at,omitempty"`
-	UptimeSeconds    *int64               `json:"uptime_seconds,omitempty"`
-	Checks           []health.CheckResult `json:"checks"`
-	Warnings         []string             `json:"warnings"`
-	RecoveryNeeded   bool                 `json:"recovery_needed"`
-	Recovery         []string             `json:"recovery"`
+	Running            bool                 `json:"running"`
+	Healthy            bool                 `json:"healthy"`
+	SelectedProvider   string               `json:"selected_provider"`
+	DeployedProvider   string               `json:"deployed_provider"`
+	Generation         string               `json:"generation"`
+	PID                int                  `json:"pid,omitempty"`
+	StartedAt          string               `json:"started_at,omitempty"`
+	UptimeSeconds      *int64               `json:"uptime_seconds,omitempty"`
+	Checks             []health.CheckResult `json:"checks"`
+	Warnings           []string             `json:"warnings"`
+	Interrupted        bool                 `json:"interrupted"`
+	InterruptedReasons []string             `json:"interrupted_reasons"`
 }
 
 // Status inspects committed state and live process facts without mutating.
@@ -43,12 +43,12 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	}
 	now := a.now()
 	status := Status{
-		SelectedProvider: "",
-		DeployedProvider: "",
-		Generation:       "",
-		Checks:           make([]health.CheckResult, 0, 9),
-		Warnings:         make([]string, 0),
-		Recovery:         make([]string, 0),
+		SelectedProvider:   "",
+		DeployedProvider:   "",
+		Generation:         "",
+		Checks:             make([]health.CheckResult, 0, 9),
+		Warnings:           make([]string, 0),
+		InterruptedReasons: make([]string, 0),
 	}
 	if record.Deployment != nil {
 		status.DeployedProvider = record.Deployment.Provider
@@ -67,9 +67,13 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		status.SelectedProvider = resolution.Name
 	}
 
-	recoveryReasons := make([]string, 0)
+	interruptedReasons := make([]string, 0)
 	if pendingExists {
-		recoveryReasons = append(recoveryReasons, fmt.Sprintf("pending %s operation requires recovery", pending.Operation))
+		detail := fmt.Sprintf("interrupted %s operation recorded", pending.Operation)
+		if pending.Phase != "" {
+			detail += fmt.Sprintf(" (phase %s)", pending.Phase)
+		}
+		interruptedReasons = append(interruptedReasons, detail+"; run 'mio doctor' for details")
 	}
 
 	processCheck := health.CheckResult{Name: "process", Status: health.StatusFail, Detail: "no managed instance"}
@@ -98,13 +102,13 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 			}
 		case errors.Is(checkErr, mihomo.ErrProcessExited):
 			processCheck = health.CheckResult{Name: "process", Status: health.StatusFail, Detail: fmt.Sprintf("owned process is not running (stale instance record for pid %d)", inst.PID)}
-			recoveryReasons = append(recoveryReasons, "stale instance record; run 'mio stop' to reconcile")
+			interruptedReasons = append(interruptedReasons, "stale instance record; run 'mio stop' to clean up")
 		case errors.Is(checkErr, mihomo.ErrIdentityMismatch):
 			processCheck = health.CheckResult{Name: "process", Status: health.StatusFail, Detail: fmt.Sprintf("recorded pid %d does not match owned instance identity (foreign process left untouched)", inst.PID)}
-			recoveryReasons = append(recoveryReasons, "unverified process identity; reconcile ownership before stopping")
+			interruptedReasons = append(interruptedReasons, "unverified process identity; run 'mio doctor' before stopping")
 		default:
 			processCheck = health.CheckResult{Name: "process", Status: health.StatusFail, Detail: checkErr.Error()}
-			recoveryReasons = append(recoveryReasons, "process inspection failed")
+			interruptedReasons = append(interruptedReasons, "process inspection failed")
 		}
 	}
 
@@ -118,7 +122,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 				health.CheckResult{Name: "proxy", Status: health.StatusInfo, Detail: "not checked (no committed generation)"},
 				health.CheckResult{Name: "dashboard", Status: health.StatusInfo, Detail: "not checked (no committed generation)"},
 			)
-			recoveryReasons = append(recoveryReasons, "deployment runtime is unavailable")
+			interruptedReasons = append(interruptedReasons, "deployment runtime is unavailable")
 		} else {
 			liveChecks, liveRunning, err := a.liveDeploymentChecks(ctx, record, *liveInst, statusTimeout(a.Preferences))
 			if err != nil {
@@ -129,12 +133,12 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 					health.CheckResult{Name: "proxy", Status: health.StatusInfo, Detail: "not checked (runtime unavailable)"},
 					health.CheckResult{Name: "dashboard", Status: health.StatusInfo, Detail: "not checked (runtime unavailable)"},
 				)
-				recoveryReasons = append(recoveryReasons, "deployment runtime is unavailable")
+				interruptedReasons = append(interruptedReasons, "deployment runtime is unavailable")
 			} else {
 				checks = append(checks, liveChecks...)
 				if !liveRunning {
 					running = false
-					recoveryReasons = append(recoveryReasons, "owned process exited during status check; run 'mio stop' to reconcile")
+					interruptedReasons = append(interruptedReasons, "owned process exited during status check; run 'mio stop' to clean up")
 				}
 			}
 		}
@@ -161,7 +165,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	checks = append(checks,
 		a.cacheCheckForProvider(providerName, now),
 		a.dnsCheck(ctx, running),
-		buildRecoveryCheck(recoveryReasons),
+		buildInterruptedCheck(interruptedReasons),
 	)
 	if selectionErr != nil {
 		checks = append(checks, health.CheckResult{Name: "selection", Status: health.StatusWarning, Detail: selectionErr.Error()})
@@ -175,8 +179,8 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	}
 	status.Checks = checks
 	status.Warnings = warningsFromChecks(checks)
-	status.RecoveryNeeded = len(recoveryReasons) > 0
-	status.Recovery = recoveryReasons
+	status.Interrupted = len(interruptedReasons) > 0
+	status.InterruptedReasons = interruptedReasons
 	status.Healthy = running && !hasFailure(checks)
 	return status, nil
 }

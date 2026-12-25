@@ -1,10 +1,11 @@
-# Runtime lifecycle and recovery
+# Runtime lifecycle and interruption cleanup
 
 [CLI contract](SPEC.md) · [Go boundaries](architecture.md) · [Platform probes](migration.md#phase-0--verify-external-behavior)
 
 Mio manages one directly launched process. Mihomo owns provider downloads
 and automatic refresh. No mio daemon watches the process or cache. A crash can
-leave DNS or an activation pending until the next mutation or explicit recovery.
+leave pending evidence, an owned process, or managed DNS state until `doctor`
+explains it and `stop` cleans it up.
 
 ## Durable state
 
@@ -33,6 +34,11 @@ shown for illustration. Platform adapters must verify real process identity.
 }
 ```
 
+`pending.json` is interrupted-state evidence written before external actions:
+operation, phase label, previous and candidate generation/provider, intended
+selection and optional observed instance. It is read for diagnosis and cleanup
+only; no command branches on its phase to resume or undo an earlier operation.
+
 The deployment identifies a runtime file. Inspect the live process separately.
 Retain deployment history on stop and clear the instance after confirmed exit.
 A stopped switch commits a validated generation without starting a persistent
@@ -42,10 +48,12 @@ Use private directories (0700) and files (0600). Never stage credentials under
 the checkout. Allocate a unique generation, write and close it before validation,
 then treat its runtime as immutable. Replace records via a same-directory
 temporary file, flush and rename, syncing directory metadata where supported.
-Retain the current and previous successful generations plus all references
-from pending recovery. Collect obsolete candidates only after reconciliation.
-Generations preserve YAML. A refreshed provider cache can still change the
-behavior of an older runtime.
+Retain the current and previous successful generations. Every launched process
+carries its generation runtime path, so `doctor` and `stop` can discover it
+even if a crash prevented recording its identity. `stop` prunes unreferenced
+candidates only after verified processes and DNS are resolved. Generations
+preserve YAML. A refreshed provider cache can still change the behavior of an
+older runtime.
 
 ## Subscription preparation
 
@@ -86,7 +94,7 @@ Expose observed cache age so the user can decide when to restart.
 Acquire a nonblocking OS lock for each mutation. On contention report the
 operation and PID when available, then fail. The kernel lock, independent of
 stale file contents, determines ownership. Read-only commands may inspect
-consistent committed state and report pending work.
+consistent committed state and report pending evidence.
 
 Verify PID, launch identity, executable and evidence linking the process to the
 managed instance before signaling it or using its controller. Recheck identity
@@ -105,14 +113,14 @@ the invoking terminal (`sudo -v`). Never store passwords or edit sudoers; when
 no terminal is available and cached credentials fail, return an actionable
 error. Complete preparation and authenticate before disturbing a running
 deployment so a cancelled prompt leaves the previous instance serving. Keep
-state, generations, logs and DNS records user-owned; stop and recovery signal a
-verified root child through sudo.
+state, generations, logs and DNS records user-owned; stop signals a verified
+root child through sudo.
 
 A privileged launch runs mihomo as UID 0 and records its verified identity.
 TUN readiness is critical: the latest startup log block must not report a TUN
 startup error, and when logging is inconclusive an active matching interface
-is required. Failure to bring up TUN stops the candidate and follows normal
-rollback and recovery rules; `status` and `doctor` report it.
+is required. Failure to bring up TUN stops the candidate, restores owned DNS
+and leaves the deployment stopped; `status` and `doctor` report it.
 
 Keep one shared, user-owned upstream home. Before launching, create directories
 mio needs to write (notably `proxy_providers`) as user-owned directories so an
@@ -125,34 +133,36 @@ Wait for verified exit before reusing ports.
 
 ## Activation protocol
 
-1. Lock and reconcile pending work. Inspect the current instance. Resolve the
+1. Lock. Refuse when interrupted evidence exists, ownership is ambiguous, or
+   process discovery finds a live owned process that is not the recorded
+   committed instance. Otherwise inspect the current instance and resolve the
    requested provider, including temporary selection rules.
 2. Ensure subscription availability, build a generation and run upstream
    validation against the candidate. Fail before disturbing the old process.
-3. Record the old deployment, selection, whether it was running, the candidate,
-   intended selection and operation in pending.json. Persist intent before
-   each external change and update observed identity afterward.
+3. Record the old deployment, selection and candidate in `pending.json`.
+   Persist evidence before each external change and update observed identity
+   afterward.
 4. For a stopped switch, commit without launching. Otherwise start or replace
    the process as specified below. Capture and persist DNS ownership before
    applying a change. Wait for the local resolver to be usable before redirecting
    DNS.
 5. Verify critical checks against the candidate. If successful, atomically
-   replace state.json with deployment and selection together. Only switch
+   replace `state.json` with deployment and selection together. Only switch
    changes the saved selection.
-6. Clear pending.json after durable commit. Release the lock after cleanup.
-   On failure after mutation use [recovery](#recovery).
+6. Clear `pending.json` after durable commit. Release the lock after cleanup.
+   On failure after mutation use [failure cleanup and interrupted state](#interrupted-state-and-cleanup).
 
 | Request | Live process | Stopped |
 | --- | --- | --- |
 | Start | Verify existing health, report explicit provider conflict | Prepare and launch |
 | Restart | Prepare, stop, wait, launch | Start |
 | Switch | Prepare, stop old, wait, launch candidate | Prepare and commit selection |
-| Stop | Record intent, stop, wait, restore DNS | Reconcile DNS, then succeed if clean |
+| Stop | Clean slate: stop verified owned processes, restore DNS | Clean slate; succeed if clean |
 
-There is no live reload path. Every applied rebuild replaces the owned process,
-so a rejected or partial controller response can never leave a half-applied
-config. Stop and repeated start succeed only when their intended state is
-established.
+There is no live reload path and no automatic recovery of an earlier command.
+Every applied rebuild replaces the owned process, so a rejected or partial
+controller response can never leave a half-applied config. Stop and repeated
+start succeed only when their intended state is established.
 
 ## Health policy
 
@@ -186,50 +196,72 @@ restoration fails, retain `dns.json` evidence.
 Persist the service identity, original mode (automatic or explicit), ordered
 server list and intended applied value in dns.json before changing anything.
 Retain the original snapshot across restarts and switches for the same service.
-If the service changes, reconcile the old record before managing another.
+If the service changes, restore and clear the old record before managing another.
 Linux v1 makes no system DNS writes.
 
 Restore only the recorded service. If its current value equals the applied
 value, restore and verify the original list or automatic mode. If already
 restored, finish cleanup. If an external VPN or user changed it, preserve
 the newer value and warn. If identity or current settings cannot be determined,
-retain recovery evidence. Stop performs this reconciliation even after a crash.
+retain ownership evidence. Stop performs this cleanup even after a crash.
 
-## Recovery
+## Interrupted state and cleanup
 
-Example durable intent recorded before activating a switch.
+Example durable evidence recorded before activating a switch.
 
 ```json
 {
   "operation": "switch",
   "phase": "activating",
-  "was_running": true,
   "previous": "0000042",
   "previous_provider": "work",
   "previous_selection": "work",
-  "previous_dns_owned": true,
   "candidate": "0000043",
   "candidate_provider": "travel",
   "intended_selection": "travel"
 }
 ```
 
-Record enough identity evidence to recognize any new child. Inspect state,
-intent, generations, actual process and DNS together. The phase alone cannot
-prove an external action completed.
+Record enough identity evidence to recognize a new child. Inspect state,
+evidence, generations, actual process and DNS together. The phase is a report
+label, not proof that an external action completed.
+
+`doctor` is read-only. It reports interrupted evidence, verifies recorded and
+pending identities, discovers live owned processes by scanning every known
+generation runtime path, checks managed DNS, and gives the next ordinary
+command. `status` reports the same interrupted-state vocabulary.
+
+`stop` is the universal clean slate and is always allowed. Under the lock it:
+
+- discovers and classifies owned processes from recorded state, pending
+  evidence and all known generation runtime paths;
+- stops every process whose owned identity is verified;
+- never signals a foreign or ambiguous process, and preserves its evidence;
+- restores managed DNS even when another process item remains ambiguous;
+- clears the live instance, pending evidence and restored DNS evidence when
+  verified clean;
+- keeps `selected_provider`, the committed deployment and
+  `previous_generation`, and prunes generations to committed plus previous;
+- makes safe partial progress when one item is ambiguous, preserves evidence
+  for it, exits non-zero with guidance, and is idempotent on retry.
 
 | Evidence | Action |
 | --- | --- |
-| No live changes yet | Keep previous deployment and selection. Discard unreferenced candidate. |
-| Candidate committed, journal uncleared | Confirm committed identity and finish cleanup. Avoid repeating activation. |
-| Uncommitted replacement after a running deployment | Undo only verified owned changes, reactivate previous generation and verify health. Preserve previous selection. |
-| Failed first start | Stop verified candidate, restore owned DNS and leave stopped. |
-| Interrupted stop | Complete the intended stop and reconcile DNS. |
-| Ambiguous ownership or failed rollback | Preserve evidence, attempt safe DNS restoration and report unresolved state. |
+| No interrupted evidence and clean recorded state | Normal command behavior. |
+| Pending evidence or an unaccounted live owned process | Mutations except `stop` refuse and direct the user to `doctor` and `stop`. |
+| Ambiguous or foreign process identity | Preserve evidence and leave the process untouched; clean verified artifacts; report unresolved state. |
+| Uncommitted replacement after a stopped previous deployment | Stop any verified candidate, restore DNS, clear pending evidence, leave the committed deployment stopped. |
+| Interrupted stop | Rerun `stop`; it completes verified cleanup and DNS restoration. |
+| Failed DNS restoration | Retain DNS ownership evidence and report the failure; another `stop` retries. |
 
-For ordinary failures return the original error and recovery outcome. For
-double failures retain both generations and pending metadata. Avoid repeating
-destructive attempts. Direct the operator to `mio doctor`, then `mio recover`
-after correcting the cause. A subsequent mutation may automatically finish
-an unambiguous interruption. Status and doctor only report it. Repeated
-recovery on a clean system succeeds without side effects.
+During a live command, failure cleanup handles only effects of that invocation:
+stop the candidate it launched, restore DNS it changed, clear pending evidence
+when cleanup proves a clean stopped baseline, and return the failed step,
+provider and next ordinary command. It never relaunches the previous
+deployment. A failed replacement therefore leaves the deployment stopped and
+tells the user to run `mio start` or retry the switch.
+
+When cleanup itself fails, preserve both the original error and the cleanup
+error, retain interrupted evidence and direct the operator to `mio doctor`,
+then `mio stop` after correcting the cause. Repeated `stop` on a clean system
+succeeds without side effects.

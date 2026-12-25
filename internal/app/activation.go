@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -165,25 +164,97 @@ func (a *App) prepareCandidate(ctx context.Context, provider config.Provider) (p
 	}, nil
 }
 
-// activate is the single activation core used by start, restart and switch. It prepares
-// a candidate, persists intent, optionally replaces the owned process, verifies
-// health and atomically commits deployment (and intended selection when asked).
-func (a *App) activate(ctx context.Context, req activationRequest) (activationResult, error) {
-	previousDNSExists := false
-	if req.Replace {
-		_, exists, err := state.LoadDNS(a.Paths.StateDir)
-		if err != nil {
-			return activationResult{}, activationFailure(req, "preparation", fmt.Errorf("prepare provider %s: inspect DNS ownership: %w", req.Provider.Name, err), prepareRecovery(req))
+type activationCleanup struct {
+	warnings []string
+	err      error
+}
+
+func failedActivationError(req activationRequest, step string, cause error, outcome string, cleanup activationCleanup) error {
+	var err error
+	if usesOperationFailureReport(req) {
+		err = fmt.Errorf("%s provider %s failed during %s: %w; %s", req.Operation, req.Provider.Name, step, cause, outcome)
+	} else {
+		err = fmt.Errorf("%w; %s", cause, outcome)
+	}
+	if len(cleanup.warnings) > 0 {
+		err = fmt.Errorf("%w; %s", err, strings.Join(cleanup.warnings, "; "))
+	}
+	if cleanup.err != nil {
+		err = fmt.Errorf("%w; cleanup incomplete: %v; interrupted evidence retained; run 'mio doctor' then 'mio stop'", err, cleanup.err)
+	}
+	return err
+}
+
+// cleanupFailedActivation cleans only the artifacts this invocation touched:
+// the candidate it launched and DNS ownership it changed. It never relaunches
+// the previous deployment.
+func (a *App) cleanupFailedActivation(ctx context.Context, req activationRequest, candGeneration string, launched *mihomo.Instance, previousStopped bool) activationCleanup {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.cleanupTimeout())
+	defer cancel()
+	var cleanup activationCleanup
+	var problems []string
+
+	if launched != nil {
+		if err := a.Process.Stop(cleanupCtx, *launched); err != nil && !errors.Is(err, mihomo.ErrProcessExited) {
+			problems = append(problems, fmt.Sprintf("stop candidate provider %s (generation %s): %v", req.Provider.Name, candGeneration, err))
 		}
-		previousDNSExists = exists
+	}
+
+	dnsWarnings, dnsErr := a.reconcileRecordedDNS(cleanupCtx)
+	cleanup.warnings = append(cleanup.warnings, dnsWarnings...)
+	if dnsErr != nil {
+		problems = append(problems, fmt.Sprintf("restore managed DNS: %v", dnsErr))
+	}
+
+	if previousStopped {
+		record, err := state.Load(a.Paths.StateDir)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("read state after stopped previous: %v", err))
+		} else if record.Instance != nil {
+			record.Instance = nil
+			if err := a.saveState(record); err != nil {
+				problems = append(problems, fmt.Sprintf("clear stale recorded instance: %v", err))
+			}
+		}
+	}
+
+	if len(problems) == 0 {
+		if err := a.clearPendingState(); err != nil {
+			problems = append(problems, fmt.Sprintf("clear interrupted evidence: %v", err))
+		}
+	}
+	if len(problems) > 0 {
+		cleanup.err = fmt.Errorf("%s", strings.Join(problems, "; "))
+	}
+	return cleanup
+}
+
+func (a *App) bestEffortDNSRestore(ctx context.Context) ([]string, error) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.cleanupTimeout())
+	defer cancel()
+	return a.reconcileRecordedDNS(cleanupCtx)
+}
+
+// activate is the single activation core used by start, restart and switch. It prepares
+// a candidate, persists evidence, optionally replaces the owned process,
+// verifies health and atomically commits deployment (and intended selection
+// when asked). Failures clean only effects of this invocation and never
+// relaunch the previous deployment.
+func (a *App) activate(ctx context.Context, req activationRequest) (activationResult, error) {
+	if req.Replace {
+		if _, _, err := state.LoadDNS(a.Paths.StateDir); err != nil {
+			cause := fmt.Errorf("prepare provider %s: inspect DNS ownership: %w", req.Provider.Name, err)
+			return activationResult{}, failedActivationError(req, "preparation", cause, previousUnchangedOutcome(req), activationCleanup{})
+		}
 	}
 
 	cand, err := a.prepareCandidate(ctx, req.Provider)
 	if err != nil {
+		cause := fmt.Errorf("prepare provider %s: %w", req.Provider.Name, err)
 		if usesOperationFailureReport(req) {
-			return activationResult{}, activationFailure(req, "preparation", fmt.Errorf("prepare provider %s: %w", req.Provider.Name, err), prepareRecovery(req))
+			return activationResult{}, failedActivationError(req, "preparation", cause, previousUnchangedOutcome(req), activationCleanup{})
 		}
-		return activationResult{}, fmt.Errorf("prepare provider %s: %w", req.Provider.Name, err)
+		return activationResult{}, cause
 	}
 	cleanupCandidate := true
 	defer func() {
@@ -195,7 +266,7 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	if err := a.authenticateActivation(ctx, req, cand); err != nil {
 		cause := fmt.Errorf("authenticate elevation for provider %s: %w", req.Provider.Name, err)
 		if usesOperationFailureReport(req) {
-			return activationResult{}, activationFailure(req, "authentication", cause, prepareRecovery(req))
+			return activationResult{}, failedActivationError(req, "authentication", cause, previousUnchangedOutcome(req), activationCleanup{})
 		}
 		return activationResult{}, cause
 	}
@@ -204,19 +275,17 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 		Version:           state.Version,
 		Operation:         req.Operation,
 		Phase:             "prepared",
-		WasRunning:        req.Previous.Running,
 		Previous:          req.Previous.Generation,
 		PreviousProvider:  req.Previous.Provider,
 		PreviousSelection: req.Previous.Selection,
-		PreviousDNSOwned:  previousDNSExists,
 		Candidate:         cand.generation,
 		CandidateProvider: req.Provider.Name,
 		IntendedSelection: req.IntendedSelection,
 	}
 	if err := a.savePending(pending); err != nil {
-		cause := fmt.Errorf("prepare provider %s: persist pending intent: %w", req.Provider.Name, err)
+		cause := fmt.Errorf("prepare provider %s: persist interrupted evidence: %w", req.Provider.Name, err)
 		if usesOperationFailureReport(req) {
-			return activationResult{}, activationFailure(req, "preparation", cause, prepareRecovery(req))
+			return activationResult{}, failedActivationError(req, "preparation", cause, previousUnchangedOutcome(req), activationCleanup{})
 		}
 		return activationResult{}, cause
 	}
@@ -228,9 +297,9 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 		pending.Phase = "committing"
 		if err := a.savePending(pending); err != nil {
 			clearPending()
-			cause := fmt.Errorf("persist pending commit intent: %w", err)
+			cause := fmt.Errorf("persist interrupted commit evidence: %w", err)
 			if usesOperationFailureReport(req) {
-				return activationResult{}, activationFailure(req, "commit", cause, stoppedRecovery(req))
+				return activationResult{}, failedActivationError(req, "commit", cause, previousUnchangedOutcome(req), activationCleanup{})
 			}
 			return activationResult{}, cause
 		}
@@ -239,16 +308,13 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 			clearPending()
 			cause := fmt.Errorf("commit deployment and selection: %w", err)
 			if usesOperationFailureReport(req) {
-				return activationResult{}, activationFailure(req, "commit", cause, stoppedRecovery(req))
+				return activationResult{}, failedActivationError(req, "commit", cause, previousUnchangedOutcome(req), activationCleanup{})
 			}
 			return activationResult{}, cause
 		}
 		cleanupCandidate = false
 		if err := a.clearPendingState(); err != nil {
-			if usesOperationFailureReport(req) {
-				return activationResult{}, activationCleanupFailure(req, committedOutcome(req, cand.generation), err)
-			}
-			return activationResult{}, fmt.Errorf("%s provider %s committed but failed to clear pending state: %w", req.Operation, req.Provider.Name, err)
+			return activationResult{}, activationCleanupFailure(req, cand.generation, err)
 		}
 		_ = state.PruneGenerations(a.Paths.StateDir, committedKeep(cand.generation, req.Previous.Generation)...)
 		return activationResult{
@@ -263,11 +329,8 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 		pending.Phase = "replacing"
 		if err := a.savePending(pending); err != nil {
 			clearPending()
-			cause := fmt.Errorf("persist replace intent: %w", err)
-			if usesOperationFailureReport(req) {
-				return activationResult{}, activationFailure(req, "activation", cause, runningUnchangedRecovery(req))
-			}
-			return activationResult{}, cause
+			cause := fmt.Errorf("persist replace evidence: %w", err)
+			return activationResult{}, failedActivationError(req, "activation", cause, previousUnchangedOutcome(req), activationCleanup{})
 		}
 		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		stopErr := a.Process.Stop(stopCtx, req.Previous.Instance)
@@ -278,41 +341,40 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 			switch {
 			case checkErr == nil:
 				clearPending()
-				if usesOperationFailureReport(req) {
-					return activationResult{}, activationFailure(req, "activation", stopCause, fmt.Sprintf("rollback not required: previous provider %s (generation %s) still serving unchanged", displayProvider(req.Previous.Provider), req.Previous.Generation))
-				}
-				return activationResult{}, stopCause
+				outcome := fmt.Sprintf("previous provider %s (generation %s) is still running unchanged", displayProvider(req.Previous.Provider), req.Previous.Generation)
+				return activationResult{}, failedActivationError(req, "activation", stopCause, outcome, activationCleanup{})
 			case errors.Is(checkErr, mihomo.ErrProcessExited):
-				if usesOperationFailureReport(req) {
+				cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, nil, true)
+				if cleanup.err != nil {
 					cleanupCandidate = false
-					return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, nil, nil, "activation", stopCause)
 				}
-				return activationResult{}, stopCause
+				return activationResult{}, failedActivationError(req, "activation", stopCause, stoppedAfterReplacementOutcome(req), cleanup)
 			default:
 				cleanupCandidate = false
-				dnsErr := a.safeRestoreDNS()
-				rollbackErr := fmt.Errorf("inspect previous process after failed stop: %w", checkErr)
+				warnings, dnsErr := a.bestEffortDNSRestore(ctx)
+				outcome := fmt.Sprintf("previous process ownership is ambiguous: %v; run 'mio doctor' for details", checkErr)
+				cleanup := activationCleanup{warnings: warnings}
 				if dnsErr != nil {
-					rollbackErr = fmt.Errorf("%w; safe DNS restoration: %w", rollbackErr, dnsErr)
+					cleanup.err = fmt.Errorf("restore managed DNS: %w", dnsErr)
 				}
-				if usesOperationFailureReport(req) {
-					return activationResult{}, activationDoubleFailure(req, "activation", stopCause, rollbackErr)
-				}
-				return activationResult{}, fmt.Errorf("%w (%v)", stopCause, rollbackErr)
+				return activationResult{}, failedActivationError(req, "activation", stopCause, outcome, cleanup)
 			}
 		}
 	}
 
 	pending.Phase = "launching"
 	if err := a.savePending(pending); err != nil {
-		cause := fmt.Errorf("persist launch intent: %w", err)
-		if req.Replace && usesOperationFailureReport(req) {
-			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, nil, nil, "activation", cause)
+		cause := fmt.Errorf("persist launch evidence: %w", err)
+		if req.Replace {
+			cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, nil, true)
+			if cleanup.err != nil {
+				cleanupCandidate = false
+			}
+			return activationResult{}, failedActivationError(req, "activation", cause, stoppedAfterReplacementOutcome(req), cleanup)
 		}
 		clearPending()
 		if usesOperationFailureReport(req) {
-			return activationResult{}, activationFailure(req, "activation", cause, stoppedFailureRecovery(req))
+			return activationResult{}, failedActivationError(req, "activation", cause, previousUnchangedOutcome(req), activationCleanup{})
 		}
 		return activationResult{}, cause
 	}
@@ -320,150 +382,78 @@ func (a *App) activate(ctx context.Context, req activationRequest) (activationRe
 	inst, err := a.Process.Launch(ctx, cand.runtimePath, mihomo.LaunchOptions{Elevated: cand.requirements.TUN})
 	if err != nil {
 		cause := fmt.Errorf("launch provider %s: %w", req.Provider.Name, err)
-		if req.Replace && usesOperationFailureReport(req) {
-			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, nil, nil, "activation", cause)
+		if req.Replace {
+			cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, nil, true)
+			if cleanup.err != nil {
+				cleanupCandidate = false
+			}
+			return activationResult{}, failedActivationError(req, "activation", cause, stoppedAfterReplacementOutcome(req), cleanup)
 		}
 		clearPending()
-		dnsWarnings, dnsErr := a.reconcileStartDNS(verificationResult{})
 		if usesOperationFailureReport(req) {
-			cause = activationFailure(req, "activation", cause, stoppedFailureRecovery(req))
+			return activationResult{}, failedActivationError(req, "activation", cause, failedStartOutcome(), activationCleanup{})
 		}
-		return activationResult{}, finishStartEarlyFailure(cause, dnsWarnings, dnsErr, nil)
+		return activationResult{}, cause
 	}
 
 	pending.Phase = "activating"
 	pending.Instance = instanceToState(inst)
 	if err := a.savePending(pending); err != nil {
 		cause := fmt.Errorf("persist candidate identity: %w", err)
-		if req.Replace && usesOperationFailureReport(req) {
+		cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, &inst, req.Replace)
+		if cleanup.err != nil {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, nil, "activation", cause)
 		}
-		stopErr := a.stopCandidate(inst)
-		dnsWarnings, dnsErr := a.reconcileStartDNS(verificationResult{})
-		preserve := stopErr != nil || dnsErr != nil
-		if preserve {
-			cleanupCandidate = false
-		} else {
-			clearPending()
+		outcome := failedStartOutcome()
+		if req.Replace {
+			outcome = stoppedAfterReplacementOutcome(req)
 		}
-		if usesOperationFailureReport(req) {
-			cause = activationFailure(req, "activation", cause, stoppedFailureRecovery(req))
-		}
-		result := finishStartEarlyFailure(cause, dnsWarnings, dnsErr, stopErr)
-		if preserve {
-			result = fmt.Errorf("%w; recovery evidence retained; run 'mio doctor' then 'mio recover'", result)
-		}
-		return activationResult{}, result
+		return activationResult{}, failedActivationError(req, "activation", cause, outcome, cleanup)
 	}
 
 	verification := a.verifyCandidate(ctx, cand, inst)
 	if verification.failure != nil {
-		if req.Replace && usesOperationFailureReport(req) {
+		cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, &inst, req.Replace)
+		if cleanup.err != nil {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, &verification, "activation", verification.failure)
 		}
-		stopErr := a.stopCandidate(inst)
-		dnsWarnings, restoreErr := a.reconcileStartDNS(verification)
-		preserve := stopErr != nil || restoreErr != nil
-		if preserve {
-			cleanupCandidate = false
-		} else {
-			clearPending()
+		outcome := failedStartOutcome()
+		if req.Replace {
+			outcome = stoppedAfterReplacementOutcome(req)
 		}
-		primary := verification.failure
-		if usesOperationFailureReport(req) {
-			primary = activationFailure(req, "activation", primary, stoppedFailureRecovery(req))
-		}
-		if restoreErr != nil {
-			primary = fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
-		}
-		if len(dnsWarnings) > 0 {
-			primary = fmt.Errorf("%w; %s", primary, strings.Join(dnsWarnings, "; "))
-		}
-		if stopErr != nil {
-			primary = combineErrors(primary, stopErr)
-		}
-		if preserve {
-			primary = fmt.Errorf("%w; recovery evidence retained; run 'mio doctor' then 'mio recover'", primary)
-		}
-		if usesOperationFailureReport(req) {
-			return activationResult{}, primary
-		}
-		if preserve {
-			return activationResult{}, primary
-		}
-		return activationResult{}, fmt.Errorf("%w; candidate stopped, previous deployment unchanged", primary)
+		return activationResult{}, failedActivationError(req, "activation", verification.failure, outcome, cleanup)
 	}
 
 	pending.Phase = "committing"
 	if err := a.savePending(pending); err != nil {
-		cause := fmt.Errorf("persist commit intent: %w", err)
-		if req.Replace && usesOperationFailureReport(req) {
+		cause := fmt.Errorf("persist commit evidence: %w", err)
+		cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, &inst, req.Replace)
+		if cleanup.err != nil {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, &verification, "commit", cause)
 		}
-		stopErr := a.stopCandidate(inst)
-		dnsWarnings, restoreErr := a.reconcileStartDNS(verification)
-		preserve := stopErr != nil || restoreErr != nil
-		if preserve {
-			cleanupCandidate = false
-		} else {
-			clearPending()
+		outcome := failedStartOutcome()
+		if req.Replace {
+			outcome = stoppedAfterReplacementOutcome(req)
 		}
-		primary := cause
-		if usesOperationFailureReport(req) {
-			primary = activationFailure(req, "commit", cause, stoppedFailureRecovery(req))
-		}
-		if restoreErr != nil {
-			primary = fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
-		}
-		if len(dnsWarnings) > 0 {
-			primary = fmt.Errorf("%w; %s", primary, strings.Join(dnsWarnings, "; "))
-		}
-		primary = combineErrors(primary, stopErr)
-		if preserve {
-			primary = fmt.Errorf("%w; recovery evidence retained; run 'mio doctor' then 'mio recover'", primary)
-		}
-		return activationResult{}, primary
+		return activationResult{}, failedActivationError(req, "commit", cause, outcome, cleanup)
 	}
 
 	newRecord := buildCommittedRecord(req, cand.generation, &inst)
 	if err := a.saveState(newRecord); err != nil {
 		cause := fmt.Errorf("commit deployment state: %w", err)
-		if req.Replace && usesOperationFailureReport(req) {
+		cleanup := a.cleanupFailedActivation(ctx, req, cand.generation, &inst, req.Replace)
+		if cleanup.err != nil {
 			cleanupCandidate = false
-			return activationResult{}, a.recoverRunningReplacement(ctx, req, cand, previousDNSExists, &inst, &verification, "commit", cause)
 		}
-		stopErr := a.stopCandidate(inst)
-		dnsWarnings, restoreErr := a.reconcileStartDNS(verification)
-		preserve := stopErr != nil || restoreErr != nil
-		if preserve {
-			cleanupCandidate = false
-		} else {
-			clearPending()
+		outcome := failedStartOutcome()
+		if req.Replace {
+			outcome = stoppedAfterReplacementOutcome(req)
 		}
-		primary := cause
-		if usesOperationFailureReport(req) {
-			primary = activationFailure(req, "commit", cause, stoppedFailureRecovery(req))
-		}
-		primary = appendDNSWarnings(primary, dnsWarnings)
-		if restoreErr != nil {
-			primary = fmt.Errorf("%w; DNS rollback failed: %v (recovery evidence retained)", primary, restoreErr)
-		}
-		primary = combineErrors(primary, stopErr)
-		if preserve {
-			primary = fmt.Errorf("%w; recovery evidence retained; run 'mio doctor' then 'mio recover'", primary)
-		}
-		return activationResult{}, primary
+		return activationResult{}, failedActivationError(req, "commit", cause, outcome, cleanup)
 	}
 	cleanupCandidate = false
 	if err := a.clearPendingState(); err != nil {
-		if usesOperationFailureReport(req) {
-			return activationResult{}, activationCleanupFailure(req, committedOutcome(req, cand.generation), err)
-		}
-		return activationResult{}, fmt.Errorf("%s provider %s committed but failed to clear pending state: %w", req.Operation, req.Provider.Name, err)
+		return activationResult{}, activationCleanupFailure(req, cand.generation, err)
 	}
 	_ = state.PruneGenerations(a.Paths.StateDir, committedKeep(cand.generation, req.Previous.Generation)...)
 	return activationResult{
@@ -528,34 +518,6 @@ func (a *App) verifyCandidate(ctx context.Context, cand preparedActivation, inst
 	}
 }
 
-func (a *App) verifyPreviousDeployment(ctx context.Context, providerName, generation string, inst mihomo.Instance) error {
-	runtimeData, err := state.ReadRuntime(a.Paths.StateDir, generation)
-	if err != nil {
-		return fmt.Errorf("read previous generation %s: %w", generation, err)
-	}
-	endpoints, err := config.DeriveEndpoints(runtimeData)
-	if err != nil {
-		return fmt.Errorf("derive previous endpoints: %w", err)
-	}
-	requirements, err := config.DeriveRequirements(runtimeData)
-	if err != nil {
-		return fmt.Errorf("derive previous requirements: %w", err)
-	}
-	target := a.healthTarget(ctx, endpoints, providerName, inst, a.Preferences.Health.StartupTimeout)
-	result := a.runHealth(ctx, target)
-	checks := append([]health.CheckResult{}, result.Checks...)
-	if requirements.TUN {
-		checks = append(checks, a.tunCheck(ctx, requirements))
-	}
-	if !result.Healthy() || hasFailure(checks) {
-		return fmt.Errorf("previous deployment checks failed: %s", describeFailures(checks))
-	}
-	if _, err := a.Process.Check(inst); err != nil {
-		return fmt.Errorf("previous deployment process check failed: %w", err)
-	}
-	return nil
-}
-
 func (a *App) authenticateActivation(ctx context.Context, req activationRequest, cand preparedActivation) error {
 	if !req.Launch || platform.RunningAsRoot() {
 		return nil
@@ -568,194 +530,28 @@ func (a *App) authenticateActivation(ctx context.Context, req activationRequest,
 	return a.Process.Authenticate(ctx)
 }
 
-func (a *App) launchRuntime(ctx context.Context, runtimePath string) (mihomo.Instance, error) {
-	data, err := os.ReadFile(runtimePath)
-	if err != nil {
-		return mihomo.Instance{}, fmt.Errorf("read runtime for launch: %w", err)
-	}
-	requirements, err := config.DeriveRequirements(data)
-	if err != nil {
-		return mihomo.Instance{}, err
-	}
-	return a.Process.Launch(ctx, runtimePath, mihomo.LaunchOptions{Elevated: requirements.TUN})
-}
-
-func (a *App) recoverRunningReplacement(ctx context.Context, req activationRequest, cand preparedActivation, previousDNSExists bool, launched *mihomo.Instance, verification *verificationResult, step string, cause error) error {
-	timeout := 10 * time.Second
-	if startup := a.Preferences.Health.StartupTimeout; startup > 0 {
-		timeout = startup + 10*time.Second
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	defer cancel()
-
-	if launched != nil {
-		stopErr := a.Process.Stop(cleanupCtx, *launched)
-		if stopErr != nil && !errors.Is(stopErr, mihomo.ErrProcessExited) {
-			rollbackErr := fmt.Errorf("stop candidate provider %s (generation %s): %w", req.Provider.Name, cand.generation, stopErr)
-			if dnsErr := a.safeRestoreDNSWithContext(cleanupCtx); dnsErr != nil {
-				rollbackErr = fmt.Errorf("%w; safe DNS restoration: %w", rollbackErr, dnsErr)
-			}
-			return activationDoubleFailure(req, step, cause, rollbackErr)
-		}
-	}
-
-	prev := req.Previous
-	var reactivated mihomo.Instance
-	var rollbackErr error
-	if prev.Generation == "" || prev.Provider == "" {
-		rollbackErr = fmt.Errorf("previous deployment generation or provider is not recorded")
-	} else {
-		runtimePath, err := state.RuntimePath(a.Paths.StateDir, prev.Generation)
-		switch {
-		case err != nil:
-			rollbackErr = fmt.Errorf("resolve previous generation %s: %w", prev.Generation, err)
-		default:
-			inst, launchErr := a.launchRuntime(cleanupCtx, runtimePath)
-			if launchErr != nil {
-				rollbackErr = fmt.Errorf("launch previous provider %s (generation %s): %w", prev.Provider, prev.Generation, launchErr)
-				break
-			}
-			if verifyErr := a.verifyPreviousDeployment(cleanupCtx, prev.Provider, prev.Generation, inst); verifyErr != nil {
-				stopErr := a.Process.Stop(cleanupCtx, inst)
-				if stopErr != nil && !errors.Is(stopErr, mihomo.ErrProcessExited) {
-					rollbackErr = fmt.Errorf("reactivate previous provider %s (generation %s): %w; stop unhealthy previous: %w", prev.Provider, prev.Generation, verifyErr, stopErr)
-				} else {
-					rollbackErr = fmt.Errorf("reactivate previous provider %s (generation %s): %w", prev.Provider, prev.Generation, verifyErr)
-				}
-				break
-			}
-			reactivated = inst
-		}
-	}
-	if rollbackErr != nil {
-		if dnsErr := a.safeRestoreDNSWithContext(cleanupCtx); dnsErr != nil {
-			rollbackErr = fmt.Errorf("%w; safe DNS restoration: %w", rollbackErr, dnsErr)
-		}
-		return activationDoubleFailure(req, step, cause, rollbackErr)
-	}
-
-	var dnsRollbackErr error
-	if previousDNSExists {
-		if a.Preferences.DNS.Manage {
-			if _, _, err := a.applyManagedDNS(cleanupCtx); err != nil {
-				dnsRollbackErr = fmt.Errorf("restore managed DNS for previous deployment: %w", err)
-			}
-		}
-	} else if verification != nil && (verification.dnsOwnershipChanged || verification.dnsApplyErr != nil) {
-		if _, err := a.reconcileRecordedDNS(cleanupCtx); err != nil {
-			dnsRollbackErr = fmt.Errorf("release candidate DNS ownership: %w", err)
-		}
-	}
-
-	newRecord := prev.Record
-	if newRecord.Version == 0 {
-		newRecord.Version = state.Version
-	}
-	newRecord.Instance = instanceToState(reactivated)
-	if err := a.saveState(newRecord); err != nil {
-		rollbackErr = fmt.Errorf("persist reactivated previous instance: %w", err)
-		stopErr := a.Process.Stop(cleanupCtx, reactivated)
-		if stopErr != nil && !errors.Is(stopErr, mihomo.ErrProcessExited) {
-			rollbackErr = fmt.Errorf("%w; stop reactivated previous: %w", rollbackErr, stopErr)
-		}
-		if dnsErr := a.safeRestoreDNSWithContext(cleanupCtx); dnsErr != nil {
-			rollbackErr = fmt.Errorf("%w; safe DNS restoration: %w", rollbackErr, dnsErr)
-		}
-		return activationDoubleFailure(req, step, cause, rollbackErr)
-	}
-	if dnsRollbackErr != nil {
-		return activationDoubleFailure(req, step, cause, dnsRollbackErr)
-	}
-	if err := a.clearPendingState(); err != nil {
-		return fmt.Errorf("%s provider %s failed during %s: %w; recovery: rollback succeeded: reactivated previous provider %s (generation %s) and verified health, but clearing pending state failed: %w; recovery evidence retained; run 'mio recover'", req.Operation, req.Provider.Name, step, cause, prev.Provider, prev.Generation, err)
-	}
-	keep := []string{prev.Generation}
-	if prev.Record.PreviousGeneration != "" && prev.Record.PreviousGeneration != prev.Generation {
-		keep = append(keep, prev.Record.PreviousGeneration)
-	}
-	_ = state.PruneGenerations(a.Paths.StateDir, keep...)
-	return activationFailure(req, step, cause, fmt.Sprintf("rollback succeeded: reactivated previous provider %s (generation %s) and verified health", prev.Provider, prev.Generation))
-}
-
-func (a *App) reconcileStartDNS(v verificationResult) ([]string, error) {
-	if !v.dnsOwnershipChanged && v.dnsApplyErr != nil {
-		return nil, nil
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return a.reconcileRecordedDNS(cleanupCtx)
-}
-
-func (a *App) stopCandidate(inst mihomo.Instance) error {
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	err := a.Process.Stop(cleanupCtx, inst)
-	if err == nil || errors.Is(err, mihomo.ErrProcessExited) {
-		return nil
-	}
-	return err
-}
-
-func finishStartEarlyFailure(primary error, warnings []string, dnsErr, stopErr error) error {
-	primary = appendDNSWarnings(combineErrors(primary, stopErr), warnings)
-	if dnsErr != nil {
-		return fmt.Errorf("%w; DNS reconciliation failed: %v", primary, dnsErr)
-	}
-	return primary
-}
-
-func (a *App) safeRestoreDNS() error {
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return a.safeRestoreDNSWithContext(cleanupCtx)
-}
-
-func (a *App) safeRestoreDNSWithContext(ctx context.Context) error {
-	_, err := a.reconcileRecordedDNS(ctx)
-	return err
-}
-
 func usesOperationFailureReport(req activationRequest) bool {
 	return req.Operation == operationSwitch || req.Operation == operationRestart
 }
 
-func activationFailure(req activationRequest, step string, cause error, recovery string) error {
-	return fmt.Errorf("%s provider %s failed during %s: %w; recovery: %s", req.Operation, req.Provider.Name, step, cause, recovery)
-}
-
-func activationDoubleFailure(req activationRequest, step string, cause, recoveryErr error) error {
-	return fmt.Errorf("%s provider %s failed during %s: %w; recovery failed: rollback unsuccessful: %w; recovery evidence retained; run 'mio doctor' then 'mio recover'", req.Operation, req.Provider.Name, step, cause, recoveryErr)
-}
-
-func activationCleanupFailure(req activationRequest, outcome string, cause error) error {
-	return fmt.Errorf("%s provider %s failed while clearing pending state after commit: %w; recovery: %s; run 'mio recover'", req.Operation, req.Provider.Name, cause, outcome)
-}
-
-func committedOutcome(req activationRequest, generation string) string {
-	if req.CommitSelection {
-		return fmt.Sprintf("selection %s and deployment generation %s remain committed", req.IntendedSelection, generation)
-	}
-	return fmt.Sprintf("deployment generation %s remains committed", generation)
-}
-
-func prepareRecovery(req activationRequest) string {
+func previousUnchangedOutcome(req activationRequest) string {
 	if req.Previous.Running {
 		return fmt.Sprintf("previous provider %s (generation %s) left running unchanged", displayProvider(req.Previous.Provider), req.Previous.Generation)
 	}
-	return stoppedRecovery(req)
-}
-
-func runningUnchangedRecovery(req activationRequest) string {
-	return fmt.Sprintf("previous provider %s (generation %s) left running unchanged", displayProvider(req.Previous.Provider), req.Previous.Generation)
-}
-
-func stoppedRecovery(req activationRequest) string {
 	if req.Previous.Selection != "" {
 		return fmt.Sprintf("previous selection %s and deployment left unchanged", req.Previous.Selection)
 	}
 	return "previous selection and deployment left unchanged"
 }
 
-func stoppedFailureRecovery(req activationRequest) string {
-	return "failed start left stopped; " + stoppedRecovery(req)
+func stoppedAfterReplacementOutcome(req activationRequest) string {
+	return fmt.Sprintf("previous provider %s (generation %s) is stopped; run 'mio start' to restore service", displayProvider(req.Previous.Provider), req.Previous.Generation)
+}
+
+func failedStartOutcome() string {
+	return "candidate stopped and managed DNS restored; no deployment is running; run 'mio start' to retry"
+}
+
+func activationCleanupFailure(req activationRequest, generation string, cause error) error {
+	return fmt.Errorf("%s provider %s committed generation %s but failed to clear interrupted evidence: %w; deployment remains committed; run 'mio doctor' then 'mio stop' before starting again", req.Operation, req.Provider.Name, generation, cause)
 }

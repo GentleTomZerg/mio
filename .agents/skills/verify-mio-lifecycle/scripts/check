@@ -84,12 +84,16 @@ REPO_ROOT="$(cd "$SKILL_DIR/../../.." && pwd)"
 SYNC_COMMIT="$(sed -n 's/^Sync commit: `\([0-9a-f][0-9a-f]*\)`.*/\1/p' "$SKILL_DIR/SKILL.md" | head -1)"
 COVERED_FILES=(
   internal/app/activation.go
-  internal/app/recover.go
+  internal/app/cleanup.go
+  internal/app/doctor.go
   internal/app/mutation.go
   internal/app/switch.go
   internal/app/restart.go
   internal/app/start.go
   internal/app/stop.go
+  internal/app/status.go
+  internal/platform/process_args_darwin.go
+  internal/platform/process_args_linux.go
   internal/state/state.go
   internal/state/files.go
   internal/mihomo/process.go
@@ -195,26 +199,32 @@ case "$WHICH" in
   /\ cli.pc = "saveCommitting"
   /\ pending'"'"' = [pending EXCEPT !.phase = "committing"]
   /\ cli'"'"' = [cli EXCEPT !.pc = "saveCommitState"]
-  /\ UNCHANGED <<rec, live, nextGen, nextPid>>' \
+  /\ UNCHANGED <<rec, live, gens, nextGen, nextPid>>' \
 'SwitchSaveCommitting ==
   /\ cli.pc = "saveCommitting"
   /\ pending'"'"' = [pending EXCEPT !.phase = "committing"]
   /\ rec'"'"' = [rec EXCEPT !.selection = cli.target]
   /\ cli'"'"' = [cli EXCEPT !.pc = "saveCommitState"]
-  /\ UNCHANGED <<live, nextGen, nextPid>>' \
+  /\ UNCHANGED <<live, gens, nextGen, nextPid>>' \
 PendingSelectionSafe
 
     run_mutant process process.cfg \
-'RecSavePrevious ==
-  /\ cli.pc = "recSavePrevious"
-  /\ rec'"'"' = [rec EXCEPT !.instance = cli.previousProc]
-  /\ cli'"'"' = [cli EXCEPT !.pc = "recClearRollback"]
-  /\ UNCHANGED <<pending, live, nextGen, nextPid>>' \
-'RecSavePrevious ==
-  /\ cli.pc = "recSavePrevious"
-  /\ cli'"'"' = [cli EXCEPT !.pc = "recClearRollback"]
-  /\ UNCHANGED <<rec, pending, live, nextGen, nextPid>>' \
-ProcessAccounting
+'SwitchPrepare ==
+  /\ cli.pc = "prepare"
+  /\ nextGen <= MaxGen
+  /\ cli'"'"' = [cli EXCEPT !.pc = "savePrepared",
+                          !.candGen = nextGen]
+  /\ gens'"'"' = gens \cup {nextGen}
+  /\ nextGen'"'"' = nextGen + 1
+  /\ UNCHANGED <<rec, pending, live, nextPid>>' \
+'SwitchPrepare ==
+  /\ cli.pc = "prepare"
+  /\ nextGen <= MaxGen
+  /\ cli'"'"' = [cli EXCEPT !.pc = "savePrepared",
+                          !.candGen = nextGen]
+  /\ nextGen'"'"' = nextGen + 1
+  /\ UNCHANGED <<rec, pending, live, gens, nextPid>>' \
+ProcessDiscoverability
     ;;
 esac
 

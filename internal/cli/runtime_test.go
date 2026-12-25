@@ -352,8 +352,8 @@ func TestRuntimeStartStatusStopEndToEnd(t *testing.T) {
 	if status.PID != pid || status.StartedAt == "" || status.UptimeSeconds == nil || *status.UptimeSeconds < 0 {
 		t.Errorf("status live facts = %#v", status)
 	}
-	if status.RecoveryNeeded || len(status.Recovery) != 0 {
-		t.Errorf("status recovery = %v %#v", status.RecoveryNeeded, status.Recovery)
+	if status.Interrupted || len(status.InterruptedReasons) != 0 {
+		t.Errorf("status interrupted = %v %#v", status.Interrupted, status.InterruptedReasons)
 	}
 	checkStatuses := map[string]string{}
 	checkCounts := map[string]int{}
@@ -361,7 +361,7 @@ func TestRuntimeStartStatusStopEndToEnd(t *testing.T) {
 		checkStatuses[check.Name] = check.Status
 		checkCounts[check.Name]++
 	}
-	for _, name := range []string{"cache", "dns", "recovery"} {
+	for _, name := range []string{"cache", "dns", "interrupted"} {
 		if checkCounts[name] != 1 {
 			t.Errorf("status check %s count = %d, want 1; checks=%#v", name, checkCounts[name], status.Checks)
 		}
@@ -376,7 +376,7 @@ func TestRuntimeStartStatusStopEndToEnd(t *testing.T) {
 	if human.code != 0 {
 		t.Fatalf("status exit = %d; stderr=%q", human.code, human.stderr)
 	}
-	for _, want := range []string{"Running: yes", "Healthy: yes", "Selected provider: work", "Deployed provider: work", "Generation: 0000001", "PID: " + strconv.Itoa(pid), "Checks:", "proxy: pass", "Recovery needed: no"} {
+	for _, want := range []string{"Running: yes", "Healthy: yes", "Selected provider: work", "Deployed provider: work", "Generation: 0000001", "PID: " + strconv.Itoa(pid), "Checks:", "proxy: pass", "Interrupted: no"} {
 		if !strings.Contains(human.stdout, want) {
 			t.Errorf("status stdout = %q, want to contain %q", human.stdout, want)
 		}
@@ -744,8 +744,8 @@ func TestRuntimeForeignProcessNeverAdoptedOrSignaled(t *testing.T) {
 	if _, err := platform.Inspect(foreignPID); err != nil {
 		t.Errorf("foreign process was signaled: %v", err)
 	}
-	if _, err := platform.Inspect(ownedPID); err != nil {
-		t.Errorf("owned process was signaled on mismatch: %v", err)
+	if _, err := platform.Inspect(ownedPID); err == nil || !errors.Is(err, platform.ErrProcessNotFound) {
+		t.Errorf("verified owned process was not cleaned during partial stop: %v", err)
 	}
 
 	// Restore the real instance and verify stop still works.
@@ -791,7 +791,7 @@ func TestRuntimeExitDetectionAndReconciliation(t *testing.T) {
 	if err := json.Unmarshal([]byte(statusJSON.stdout), &status); err != nil {
 		t.Fatalf("unmarshal status: %v\n%s", err, statusJSON.stdout)
 	}
-	if status.Running || status.Healthy || !status.RecoveryNeeded {
+	if status.Running || status.Healthy || !status.Interrupted {
 		t.Errorf("status after exit = %#v", status)
 	}
 

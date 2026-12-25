@@ -264,8 +264,65 @@ func (p *Process) Check(inst Instance) (platform.ProcessIdentity, error) {
 	return inst.Verify()
 }
 
+// LocateAll finds live owned mihomo processes for several runtime paths with
+// one process-table scan. The result is keyed by the cleaned runtime path.
+func (p *Process) LocateAll(ctx context.Context, runtimePaths []string) (map[string][]Instance, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	result := make(map[string][]Instance)
+	if len(runtimePaths) == 0 {
+		return result, nil
+	}
+	binary, err := p.ResolveBinary()
+	if err != nil {
+		return nil, err
+	}
+	want := make(map[string]string, len(runtimePaths))
+	for _, path := range runtimePaths {
+		if path == "" {
+			return nil, fmt.Errorf("locate mihomo process: runtime path is empty")
+		}
+		clean := filepath.Clean(path)
+		want[clean] = clean
+		result[clean] = nil
+	}
+	wantHome := ""
+	if p.Home != "" {
+		wantHome = filepath.Clean(p.Home)
+	}
+	lines, err := commandLines()
+	if err != nil {
+		return nil, err
+	}
+	for pid, args := range lines {
+		runtimeArg := argValue(args, "-f")
+		if runtimeArg == "" {
+			continue
+		}
+		clean := filepath.Clean(runtimeArg)
+		if _, ok := want[clean]; !ok {
+			continue
+		}
+		identity, err := inspectProcess(pid)
+		if err != nil {
+			continue
+		}
+		if identity.UID != os.Getuid() && identity.UID != 0 {
+			continue
+		}
+		if !matchesLaunch(identity, binary, wantHome, clean) {
+			continue
+		}
+		result[clean] = append(result[clean], FromIdentity(identity))
+	}
+	return result, nil
+}
+
 // Locate finds live owned mihomo processes launched with runtimePath. It is
-// used to reconcile an interrupted launch whose identity was not yet persisted.
+// used to discover an interrupted launch whose identity was not yet persisted.
 func (p *Process) Locate(ctx context.Context, runtimePath string) ([]Instance, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -302,7 +359,18 @@ func (p *Process) Locate(ctx context.Context, runtimePath string) ([]Instance, e
 }
 
 func matchesLaunch(identity platform.ProcessIdentity, binary, home, runtimePath string) bool {
-	if !sameExecutable(binary, identity.Executable) {
+	matchesBinary := sameExecutable(binary, identity.Executable)
+	if !matchesBinary {
+		// Script or wrapper binaries may report the interpreter as executable
+		// with the configured target in the following argument.
+		for i := 0; i < len(identity.Arguments) && i < 2; i++ {
+			if sameExecutable(binary, identity.Arguments[i]) {
+				matchesBinary = true
+				break
+			}
+		}
+	}
+	if !matchesBinary {
 		return false
 	}
 	gotRuntime := argValue(identity.Arguments, "-f")

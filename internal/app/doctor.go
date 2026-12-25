@@ -25,7 +25,7 @@ const (
 	DoctorPolicy      = "policy"
 	DoctorCache       = "cache"
 	DoctorConflicts   = "conflicts"
-	DoctorRecovery    = "recovery"
+	DoctorInterrupted = "interrupted"
 	DoctorDNS         = "dns"
 	DoctorTUN         = "tun"
 )
@@ -74,7 +74,7 @@ func (a *App) Doctor(ctx context.Context, options ...DoctorOptions) DoctorReport
 		a.doctorPolicy(opts),
 		a.doctorCache(fallback),
 		a.doctorConflicts(),
-		a.doctorRecovery(),
+		a.doctorInterrupted(ctx),
 		a.doctorDNS(ctx, fallback),
 		a.doctorTUN(ctx, fallback),
 	)
@@ -527,7 +527,7 @@ func (a *App) doctorConflicts() DoctorCheck {
 			Name:     DoctorConflicts,
 			Status:   health.StatusFail,
 			Detail:   strings.Join(append(failures, warnings...), "; "),
-			Guidance: "Resolve provider, runtime, or ownership conflicts without signaling foreign processes, then run 'mio stop' to clear stale evidence or 'mio recover' if a pending operation is reported.",
+			Guidance: "Resolve provider, runtime, or ownership conflicts without signaling foreign processes, then run 'mio stop' to clear stale evidence.",
 		}
 	}
 	if len(warnings) > 0 {
@@ -535,66 +535,75 @@ func (a *App) doctorConflicts() DoctorCheck {
 			Name:     DoctorConflicts,
 			Status:   health.StatusWarning,
 			Detail:   strings.Join(append(warnings, notes...), "; "),
-			Guidance: "Review stale provider/runtime evidence and run 'mio stop' to reconcile it (or 'mio recover' if a pending operation is reported).",
+			Guidance: "Review stale provider/runtime evidence and run 'mio stop' to clean it up.",
 		}
 	}
 	return DoctorCheck{Name: DoctorConflicts, Status: health.StatusPass, Detail: strings.Join(notes, "; ")}
 }
 
-func (a *App) doctorRecovery() DoctorCheck {
-	pending, exists, err := state.LoadPending(a.Paths.StateDir)
-	if err != nil {
-		return DoctorCheck{
-			Name:     DoctorRecovery,
-			Status:   health.StatusFail,
-			Detail:   "pending intent is unreadable: " + sanitizeDoctorError(err),
-			Guidance: "Inspect state directory permissions and evidence, correct the cause, then run 'mio recover'.",
-		}
+func (a *App) doctorInterrupted(ctx context.Context) DoctorCheck {
+	pending, pendingExists, pendingErr := state.LoadPending(a.Paths.StateDir)
+	record, recordErr := state.Load(a.Paths.StateDir)
+
+	var failures []string
+	var warnings []string
+	if pendingErr != nil {
+		failures = append(failures, "interrupted evidence is unreadable: "+sanitizeDoctorError(pendingErr))
 	}
-	if !exists {
-		return DoctorCheck{Name: DoctorRecovery, Status: health.StatusPass, Detail: "no pending operation"}
+	if recordErr != nil {
+		failures = append(failures, "committed state is unreadable: "+sanitizeDoctorError(recordErr))
 	}
-	if strings.TrimSpace(pending.Operation) == "" {
-		return DoctorCheck{
-			Name:     DoctorRecovery,
-			Status:   health.StatusFail,
-			Detail:   "pending intent has no operation",
-			Guidance: "Correct the reported cause, then run 'mio recover'.",
-		}
-	}
-	if pending.Instance != nil {
-		_, checkErr := a.Process.Check(instanceFromState(pending.Instance))
-		switch {
-		case checkErr == nil:
-			// Candidate ownership is still verified; recovery can reconcile it.
-		case errors.Is(checkErr, mihomo.ErrProcessExited):
-			// Exited candidate is reported below as pending recovery.
-		case errors.Is(checkErr, mihomo.ErrIdentityMismatch):
-			return DoctorCheck{
-				Name:     DoctorRecovery,
-				Status:   health.StatusFail,
-				Detail:   fmt.Sprintf("pending %s candidate pid %d ownership is ambiguous; foreign process left untouched", pending.Operation, pending.Instance.PID),
-				Guidance: "Resolve the process ownership conflict before running 'mio recover'.",
+	if pendingErr == nil && pendingExists {
+		if strings.TrimSpace(pending.Operation) == "" {
+			failures = append(failures, "interrupted evidence has no operation")
+		} else {
+			detail := fmt.Sprintf("interrupted %s operation in phase %s", pending.Operation, pending.Phase)
+			if pending.Candidate != "" {
+				detail += fmt.Sprintf(" (candidate generation %s)", pending.Candidate)
 			}
-		default:
-			return DoctorCheck{
-				Name:     DoctorRecovery,
-				Status:   health.StatusFail,
-				Detail:   fmt.Sprintf("cannot inspect pending %s candidate pid %d", pending.Operation, pending.Instance.PID),
-				Guidance: "Correct the inspection failure, then run 'mio recover'.",
+			warnings = append(warnings, detail)
+		}
+	}
+
+	if recordErr == nil {
+		var pendingForInspect *state.Pending
+		if pendingErr == nil && pendingExists {
+			pendingForInspect = &pending
+		}
+		report, inspectErr := a.inspectOwnedProcesses(ctx, record, pendingForInspect)
+		if inspectErr != nil {
+			failures = append(failures, "cannot inspect owned processes: "+sanitizeDoctorError(inspectErr))
+		} else {
+			for _, process := range report.withStatus(processAmbiguous) {
+				failures = append(failures, fmt.Sprintf("%s pid %d ownership is ambiguous: %s; foreign process left untouched", describeProcessSource(process), process.Instance.PID, sanitizeDoctorError(process.Err)))
+			}
+			for _, process := range report.unaccountedVerified(record) {
+				detail := fmt.Sprintf("live owned process pid %d discovered by runtime path scan", process.Instance.PID)
+				if process.Generation != "" {
+					detail += fmt.Sprintf(" (generation %s)", process.Generation)
+				}
+				warnings = append(warnings, detail)
 			}
 		}
 	}
-	detail := fmt.Sprintf("pending %s operation in phase %s requires recovery", pending.Operation, pending.Phase)
-	if pending.Candidate != "" {
-		detail += fmt.Sprintf(" (candidate generation %s)", pending.Candidate)
+
+	if len(failures) > 0 {
+		return DoctorCheck{
+			Name:     DoctorInterrupted,
+			Status:   health.StatusFail,
+			Detail:   strings.Join(append(failures, warnings...), "; "),
+			Guidance: "Resolve the reported ownership or evidence problem without signaling foreign processes, then run 'mio stop' to clean verified artifacts and run 'mio doctor' again.",
+		}
 	}
-	return DoctorCheck{
-		Name:     DoctorRecovery,
-		Status:   health.StatusWarning,
-		Detail:   detail,
-		Guidance: "Correct any other failed checks, then run 'mio recover' to reconcile the interrupted operation; run 'mio doctor' again afterward.",
+	if len(warnings) > 0 {
+		return DoctorCheck{
+			Name:     DoctorInterrupted,
+			Status:   health.StatusWarning,
+			Detail:   strings.Join(warnings, "; "),
+			Guidance: "Run 'mio stop' to clean up the interrupted state, then run 'mio start', 'mio restart', or 'mio switch' as intended; run 'mio doctor' again afterward.",
+		}
 	}
+	return DoctorCheck{Name: DoctorInterrupted, Status: health.StatusPass, Detail: "no interrupted operation"}
 }
 
 func (a *App) doctorDNSUnreadable(err error) DoctorCheck {
@@ -602,7 +611,7 @@ func (a *App) doctorDNSUnreadable(err error) DoctorCheck {
 		Name:     DoctorDNS,
 		Status:   health.StatusFail,
 		Detail:   "DNS ownership evidence is unreadable: " + sanitizeDoctorError(err),
-		Guidance: "Restore state permissions or preserve DNS evidence, then run 'mio stop' to reconcile it (or 'mio recover' if a pending operation is reported).",
+		Guidance: "Restore state permissions or preserve DNS evidence, then run 'mio stop' to clean it up.",
 	}
 }
 
@@ -622,7 +631,7 @@ func (a *App) doctorDNS(ctx context.Context, prefsFallback bool) DoctorCheck {
 				Name:     DoctorDNS,
 				Status:   health.StatusWarning,
 				Detail:   fmt.Sprintf("managed DNS is disabled but ownership evidence for service %q remains", record.Service) + suffix,
-				Guidance: "Run 'mio stop' to restore and clear owned DNS evidence (or 'mio recover' if a pending operation is reported).",
+				Guidance: "Run 'mio stop' to restore and clear owned DNS evidence.",
 			}
 		}
 		return DoctorCheck{Name: DoctorDNS, Status: health.StatusInfo, Detail: "managed system DNS is disabled" + suffix}
@@ -641,7 +650,7 @@ func (a *App) doctorDNS(ctx context.Context, prefsFallback bool) DoctorCheck {
 					Name:     DoctorDNS,
 					Status:   health.StatusFail,
 					Detail:   "running deployment has no managed DNS ownership record" + suffix,
-					Guidance: "Correct the cause, then run 'mio restart' to restore DNS ownership (or 'mio recover' if a pending operation is reported).",
+					Guidance: "Correct the cause, then run 'mio restart' to restore DNS ownership.",
 				}
 			}
 		}
@@ -660,7 +669,7 @@ func (a *App) doctorDNS(ctx context.Context, prefsFallback bool) DoctorCheck {
 			Name:     DoctorDNS,
 			Status:   health.StatusFail,
 			Detail:   fmt.Sprintf("cannot resolve configured DNS service; ownership evidence for %q retained", record.Service) + suffix,
-			Guidance: "Correct the network service configuration or system state, then run 'mio stop' to reconcile DNS (or 'mio recover' if a pending operation is reported).",
+			Guidance: "Correct the network service configuration or system state, then run 'mio stop' to restore DNS.",
 		}
 	}
 	if target != record.Service {
@@ -668,7 +677,7 @@ func (a *App) doctorDNS(ctx context.Context, prefsFallback bool) DoctorCheck {
 			Name:     DoctorDNS,
 			Status:   health.StatusFail,
 			Detail:   fmt.Sprintf("configured DNS service %q does not match recorded service %q", target, record.Service) + suffix,
-			Guidance: "Restore the configured network service, then run 'mio stop' to reconcile DNS (or 'mio recover' if a pending operation is reported).",
+			Guidance: "Restore the configured network service, then run 'mio stop' to restore DNS.",
 		}
 	}
 	current, err := manager.Read(checkCtx, record.Service)
@@ -677,7 +686,7 @@ func (a *App) doctorDNS(ctx context.Context, prefsFallback bool) DoctorCheck {
 			Name:     DoctorDNS,
 			Status:   health.StatusFail,
 			Detail:   fmt.Sprintf("cannot inspect DNS for service %q; ownership evidence retained", record.Service) + suffix,
-			Guidance: "Correct system DNS readability, then run 'mio stop' to reconcile DNS (or 'mio recover' if a pending operation is reported).",
+			Guidance: "Correct system DNS readability, then run 'mio stop' to restore DNS.",
 		}
 	}
 	original := platformDNSConfig(record.Original)
@@ -695,21 +704,21 @@ func (a *App) doctorDNS(ctx context.Context, prefsFallback bool) DoctorCheck {
 			Name:     DoctorDNS,
 			Status:   health.StatusFail,
 			Detail:   fmt.Sprintf("recorded applied DNS %s does not match configured server %s", applied, desired) + suffix,
-			Guidance: "Align dns.server with the recorded ownership or run 'mio stop' to restore original DNS (or 'mio recover' if a pending operation is reported).",
+			Guidance: "Align dns.server with the recorded ownership or run 'mio stop' to restore original DNS.",
 		}
 	case current.Equal(original):
 		return DoctorCheck{
 			Name:     DoctorDNS,
 			Status:   health.StatusWarning,
 			Detail:   fmt.Sprintf("service %q is already restored but ownership evidence remains", record.Service) + suffix,
-			Guidance: "Run 'mio stop' to finish DNS cleanup after correcting any other checks (or 'mio recover' if a pending operation is reported).",
+			Guidance: "Run 'mio stop' to finish DNS cleanup after correcting any other checks.",
 		}
 	default:
 		return DoctorCheck{
 			Name:     DoctorDNS,
 			Status:   health.StatusWarning,
 			Detail:   fmt.Sprintf("DNS for service %q was changed externally; current value preserved", record.Service) + suffix,
-			Guidance: "Review the external change, then run 'mio stop' to reconcile retained DNS evidence (or 'mio recover' if a pending operation is reported).",
+			Guidance: "Review the external change, then run 'mio stop' to clean up retained DNS evidence.",
 		}
 	}
 }

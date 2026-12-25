@@ -69,7 +69,7 @@ One read-only check that answers whether this run is worth driving:
 - `bin/mio version` matches `git describe --tags --always --dirty`.
 - The fixture server PID is alive and both `/work.yaml` and `/ok` respond.
 - `mio doctor --json` succeeds (exit 0; warnings allowed): `binary`, `paths`,
-  `permissions`, `conflicts`, and `recovery` pass; `policy` is `pass` or
+  `permissions`, `conflicts`, and `interrupted` pass; `policy` is `pass` or
   `warning`; `cache` is `pass`, `warning`, or `info`; `dns` and `tun` are
   `info`.
 - If a deployment is running, `status --json` reports a live PID and (when
@@ -109,7 +109,7 @@ The local HTTP fixture stands in for the external subscription URL and the
 public probe destinations — both are production network boundaries, not
 internal setters. Everything inside mio (config assembly, mihomo validation,
 process launch, controller/provider readiness, proxy forwarding, state files,
-rollback) is real.
+interrupted-state cleanup) is real.
 
 The feature map in `features/README.md` lists user paths and exact commands.
 Use it before inventing a journey.

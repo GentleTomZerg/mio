@@ -66,7 +66,7 @@ func (a *App) prepareMutationTarget(explicit string) (mutationTarget, error) {
 		case errors.Is(checkErr, mihomo.ErrProcessExited):
 			record.Instance = nil
 			if err := a.saveState(record); err != nil {
-				return mutationTarget{}, fmt.Errorf("reconcile exited instance: %w", err)
+				return mutationTarget{}, fmt.Errorf("clear exited instance: %w", err)
 			}
 			previous.Record = record
 		case errors.Is(checkErr, mihomo.ErrIdentityMismatch):

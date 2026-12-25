@@ -60,11 +60,11 @@ func buildCacheCheck(providerName string, provider config.Provider, found bool, 
 	return health.CheckResult{Name: "cache", Status: health.StatusPass, Detail: fmt.Sprintf("fresh (%s old)", age.Round(time.Second))}
 }
 
-func buildRecoveryCheck(reasons []string) health.CheckResult {
+func buildInterruptedCheck(reasons []string) health.CheckResult {
 	if len(reasons) == 0 {
-		return health.CheckResult{Name: "recovery", Status: health.StatusPass, Detail: "none"}
+		return health.CheckResult{Name: "interrupted", Status: health.StatusPass, Detail: "none"}
 	}
-	return health.CheckResult{Name: "recovery", Status: health.StatusWarning, Detail: strings.Join(reasons, "; ")}
+	return health.CheckResult{Name: "interrupted", Status: health.StatusWarning, Detail: strings.Join(reasons, "; ")}
 }
 
 func warningsFromChecks(checks []health.CheckResult) []string {

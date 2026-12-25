@@ -18,7 +18,7 @@ func (c *cli) newDoctorCommand() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Inspect binary, paths, permissions, policy, cache, conflicts, recovery and DNS",
+		Short: "Inspect binary, paths, permissions, policy, cache, conflicts, interrupted operations and DNS",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return c.doctor(cmd.Context(), cmd.OutOrStdout(), asJSON)

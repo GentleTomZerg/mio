@@ -180,7 +180,7 @@ func TestRuntimeRestartPreparationFailureLeavesRunningProcess(t *testing.T) {
 	if res.code != 1 {
 		t.Fatalf("failed restart exit = %d, want 1; stdout=%q stderr=%q", res.code, res.stdout, res.stderr)
 	}
-	for _, want := range []string{"restart provider travel failed during preparation", "prepare provider travel", "validation", "recovery", "previous provider work", "generation 0000001", "running unchanged"} {
+	for _, want := range []string{"restart provider travel failed during preparation", "prepare provider travel", "validation", "previous provider work", "generation 0000001", "running unchanged"} {
 		if !strings.Contains(res.stderr, want) {
 			t.Errorf("stderr = %q, want to contain %q", res.stderr, want)
 		}
@@ -210,7 +210,7 @@ func TestRuntimeRestartPreparationFailureLeavesRunningProcess(t *testing.T) {
 	}
 }
 
-func TestRuntimeRestartActivationFailureRollsBackAndExitsOne(t *testing.T) {
+func TestRuntimeRestartActivationFailureLeavesPreviousStoppedAndExitsOne(t *testing.T) {
 	f := newRuntimeFixture(t, "", http.StatusOK, "2s")
 	if start := f.run(t, "start"); start.code != 0 {
 		t.Fatalf("start exit = %d; stderr=%q", start.code, start.stderr)
@@ -237,27 +237,28 @@ while true; do sleep 0.05; done
 	if res.code != 1 {
 		t.Fatalf("failed restart exit = %d, want 1; stdout=%q stderr=%q", res.code, res.stdout, res.stderr)
 	}
-	for _, want := range []string{"restart provider travel failed during activation", "launch provider travel", "recovery", "rollback succeeded", "previous provider work", "generation 0000001"} {
+	for _, want := range []string{"restart provider travel failed during activation", "launch provider travel", "previous provider work", "generation 0000001", "is stopped", "mio start"} {
 		if !strings.Contains(res.stderr, want) {
 			t.Errorf("stderr = %q, want to contain %q", res.stderr, want)
 		}
 	}
-	newPID := waitForPIDFileOtherThan(t, f, oldPID)
 	if _, err := platform.Inspect(oldPID); !errors.Is(err, platform.ErrProcessNotFound) {
-		t.Errorf("old process still alive after rollback: %v", err)
+		t.Errorf("old process still alive after failed restart: %v", err)
 	}
-	if _, err := platform.Inspect(newPID); err != nil {
-		t.Errorf("reactivated previous process not alive: %v", err)
+	if data, err := os.ReadFile(f.pidFile); err == nil {
+		if strings.TrimSpace(string(data)) != strconv.Itoa(oldPID) {
+			t.Errorf("failed activation launched another process: pid file = %q, old = %d", string(data), oldPID)
+		}
 	}
 	record, err := state.Load(f.stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.SelectedProvider != "work" || record.Deployment == nil || record.Deployment.Provider != "work" || record.Deployment.Generation != "0000001" || record.Instance == nil || record.Instance.PID != newPID {
-		t.Errorf("state after rollback = %#v", record)
+	if record.SelectedProvider != "work" || record.Deployment == nil || record.Deployment.Provider != "work" || record.Deployment.Generation != "0000001" || record.Instance != nil {
+		t.Errorf("state after failed activation = %#v, want previous stopped", record)
 	}
 	if _, err := os.Stat(filepath.Join(f.stateDir, "pending.json")); !os.IsNotExist(err) {
-		t.Errorf("pending.json exists after successful rollback: %v", err)
+		t.Errorf("pending.json exists after failed activation: %v", err)
 	}
 	entries, err := os.ReadDir(filepath.Join(f.stateDir, "generations"))
 	if err != nil {
@@ -282,7 +283,7 @@ func TestRuntimeRestartFromStoppedFailureLeavesStopped(t *testing.T) {
 	if res.code != 1 {
 		t.Fatalf("failed restart exit = %d, want 1; stdout=%q stderr=%q", res.code, res.stdout, res.stderr)
 	}
-	for _, want := range []string{"restart provider work failed during activation", "startup readiness failed for provider work", "recovery", "failed start left stopped"} {
+	for _, want := range []string{"restart provider work failed during activation", "startup readiness failed for provider work", "candidate stopped and managed DNS restored", "no deployment is running", "mio start"} {
 		if !strings.Contains(res.stderr, want) {
 			t.Errorf("stderr = %q, want to contain %q", res.stderr, want)
 		}

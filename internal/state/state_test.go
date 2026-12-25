@@ -117,7 +117,6 @@ func TestPendingSaveLoadClear(t *testing.T) {
 	want := Pending{
 		Operation:         "start",
 		Phase:             "activating",
-		WasRunning:        true,
 		Previous:          "0000041",
 		PreviousSelection: "work",
 		Candidate:         "0000042",
@@ -133,7 +132,7 @@ func TestPendingSaveLoadClear(t *testing.T) {
 	if err != nil || !exists {
 		t.Fatalf("LoadPending() exists=%v err=%v", exists, err)
 	}
-	if got.Operation != "start" || got.Phase != "activating" || !got.WasRunning || got.Candidate != "0000042" || got.Instance == nil || got.Instance.PID != 99 {
+	if got.Operation != "start" || got.Phase != "activating" || got.Candidate != "0000042" || got.Instance == nil || got.Instance.PID != 99 {
 		t.Fatalf("LoadPending() = %#v", got)
 	}
 	if err := ClearPending(stateDir); err != nil {

@@ -37,16 +37,16 @@ type Record struct {
 	Instance           *Instance   `json:"instance,omitempty"`
 }
 
-// Pending records durable intent for an operation that has not committed yet.
+// Pending records durable evidence for an interrupted operation. It is read
+// for diagnosis and cleanup only; commands never branch on phases to resume or
+// undo an earlier operation.
 type Pending struct {
 	Version           int       `json:"version,omitempty"`
 	Operation         string    `json:"operation"`
 	Phase             string    `json:"phase"`
-	WasRunning        bool      `json:"was_running"`
 	Previous          string    `json:"previous,omitempty"`
 	PreviousProvider  string    `json:"previous_provider,omitempty"`
 	PreviousSelection string    `json:"previous_selection,omitempty"`
-	PreviousDNSOwned  bool      `json:"previous_dns_owned,omitempty"`
 	Candidate         string    `json:"candidate,omitempty"`
 	CandidateProvider string    `json:"candidate_provider,omitempty"`
 	IntendedSelection string    `json:"intended_selection,omitempty"`

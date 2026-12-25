@@ -1,13 +1,14 @@
 ---
 name: verify-mio-lifecycle
-description: Formally verify mio's running provider-switch activation and recovery protocol for crash-safe selection and owned-process accounting with a TLA+ model checked by TLC. Use when changing internal/app/activation.go, recover.go, mutation.go, switch.go, restart.go, start.go, stop.go, internal/state/state.go, internal/state/files.go, or internal/mihomo/process.go launch/locate/stop behavior, or when reviewing whether a crash between durable writes can lose a process or promote an uncommitted provider.
+description: Formally verify mio's running provider-switch activation, live failure cleanup and doctor/stop interrupted-state cleanup protocol for crash-safe selection and owned-process discoverability with a TLA+ model checked by TLC. Use when changing internal/app/activation.go, cleanup.go, doctor.go, mutation.go, switch.go, restart.go, start.go, stop.go, status.go, internal/state/state.go, internal/state/files.go, internal/platform/process_args_*.go, or internal/mihomo/process.go launch/locate/stop behavior, or when reviewing whether a crash between durable writes can leave an undiscoverable process or promote an uncommitted provider.
 ---
 
 # Verify mio lifecycle crash safety
 
 The TLA+ model in `spec/MioLifecycle.tla` checks what happens when `mio` is
-killed between any two steps of a running `provider switch` or of `mio recover`.
-It answers two ordering questions that ordinary tests only sample.
+killed between any two steps of a running `provider switch`, of live failure
+cleanup, or of the `stop` clean-slate protocol. It answers two ordering
+questions that ordinary tests only sample.
 
 ## Properties and harm
 
@@ -16,16 +17,16 @@ It answers two ordering questions that ordinary tests only sample.
   same atomic write that records the candidate deployment and its instance.
   Harm: a crash cannot silently promote a pending provider into the next-start
   selection.
-- `ProcessAccounting`: after a command stops or crashes, every live owned mihomo
-  process can be identified from `state.json` or `pending.json` evidence (the
-  saved instance, the pending candidate instance, or the candidate runtime path
-  searched by `ProcessLocator.Locate`); with no pending record, a saved instance
-  is live exactly when one is live. Harm: a crash between launching a process
-  and recording its identity leaves an orphan that `mio recover` cannot find,
-  stop, or avoid duplicating on the next recovery.
+- `ProcessDiscoverability`: after a command stops, fails cleanup or crashes,
+  every live owned mihomo process is discoverable from `state.json`, pending
+  evidence, or a known generation runtime path; with no pending evidence, a
+  recorded instance is live exactly when one is live. `doctor` reports this
+  evidence read-only and `stop` removes every discoverable process. Harm: a
+  launch that is not traceable to durable evidence or a generation runtime path
+  leaves an orphan that `doctor` cannot report and `stop` cannot clean, and a
+  later start can duplicate it.
 
-`PendingSelectionSafe` passes. `ProcessAccounting` currently **fails** on the
-known finding below; both outcomes are the expected baseline at the sync commit.
+Both properties pass at the sync commit.
 
 ## Run
 
@@ -49,41 +50,11 @@ Optional targeted runs:
 jar to `${MIO_TLA_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/mio-tla}` after
 checking its checksum. Java 11 or later must be on `PATH`. A run takes about a
 second. Exit `0` means every requested property passed; `1` means an invariant
-failed (expected while the finding exists); `2` means a tool, model, or checksum
-error.
+failed; `2` means a tool, model, or checksum error.
 
 Read every TLA+ result with the pstack `/statechart` skill. It turns an
 invariant violation into its shortest path in plain words and draws the state
 graph. Do not diagnose a failure from the raw TLC state dump alone.
-
-## Current finding (baseline: `ProcessAccounting` fails)
-
-Counterexample in code terms, found at depth 12 of the model:
-
-1. A running `switch` from `work` to `travel` writes `pending.json` with phase
-   `replacing` and stops the old `work` process (`activation.go:263-273`), then
-   `mio` crashes before writing phase `launching`.
-2. `mio recover` sees no candidate process, finds the recorded old instance
-   exited, and calls `recoverReplacementPrevious` (`recover.go:338`), which
-   launches the previous `work` generation through `launchRuntime`
-   (`recover.go:376`).
-3. `mio` crashes before `saveState(newRecord)` at `recover.go:397`. The new
-   `work` process is live, but `state.json` still records the old exited PID
-   and `pending.json` identifies only candidate generation `travel`.
-4. The next `mio recover` does not locate the live previous generation:
-   `pendingCandidateInstances` only calls `Locate` for the candidate runtime
-   path (`recover.go:240-258`). It launches another previous process, leaving
-   the first one unrecorded.
-
-This was replayed against the real Go code with the `internal/app` fixture and
-a crash injected at `persistState` after `RecLaunchPrevious`: two live stub
-mihomo processes remained after the second recovery, only the newer one in
-`state.json`. On a real host, the duplicate launch may instead fail on port
-binding; either way the earlier live process remains unrecorded and is not
-stopped by recovery. Do not weaken `ProcessAccounting` or hide the crash window
-to make the check pass. Fix the code (for example by persisting the launched
-previous identity before it can be lost, or by locating/stopping it during
-recovery), then update this section and the sync commit.
 
 ## Telling a real bug from a modeling error
 
@@ -96,7 +67,8 @@ failure:
    identity in memory and writes it before any external effect.
 3. Check the assumptions in "Scope and bounds". A path that relies on something
    the real code prevents (for example a second concurrent command, which the OS
-   lock excludes) is a model bug: fix the model, not the property.
+   lock excludes, or ambiguous identities, which stop refuses to signal) is a
+   model bug: fix the model, not the property.
 4. Before reporting a new finding, replay the path with a real Go test or the
    `verify-mio` harness where the environment permits. If the code does not
    behave that way, keep investigating the model until the mismatch is explained.
@@ -109,17 +81,15 @@ Covered code and the model actions that mirror it:
 
 | Code (path:function/line) | Model actions |
 | --- | --- |
-| `internal/app/switch.go:33` `SwitchDetailed`, `internal/app/mutation.go:27` `prepareMutationTarget`, `internal/app/activation.go:171` `activate`, `:203-263` pending prepared/replacing | `SwitchStart`, `SwitchPrepare`, `SwitchSavePrepared`, `SwitchSaveReplacing` |
-| `internal/app/activation.go:272-273` `Process.Stop` previous | `StopPrevious` |
-| `internal/app/activation.go:306-320` pending launching + `Process.Launch` candidate | `SwitchSaveLaunching`, `SwitchLaunchCandidate` |
-| `internal/app/activation.go:335-404` pending activating/identity, verify, pending committing | `SwitchSaveActivating`, `SwitchVerify`, `SwitchSaveCommitting`, `SwitchSaveCommitState` |
-| `internal/app/activation.go:432-462` committed record write and clear pending | `SwitchSaveCommitState`, `SwitchClearPending` |
-| `internal/app/recover.go:65` `recoverPending`, `:121` `pendingCommitted`, `:152` `finishCommittedRecovery`, `:178` `recoverActivationPending` | `RecoverStart`, `RecStartNothing`, `RecCommitted`, `RecClearCommitted` |
-| `internal/app/recover.go:240-258` `pendingCandidateInstances` (`Locate` by candidate runtime path only) | `RecUseStoredCandidate`, `RecLocateOne`, `RecPersistLocated`, `RecLocateNone`, `RecLocateAmbiguous`, `RecNoLocate` |
-| `internal/app/recover.go:178-240` candidate inspect/stop, `:301` `finishNoLiveChangesRecovery`, `:323` `recoverPreviousBeforeReplacement` | `RecCandidateRunning`, `RecCandidateExited`, `RecNoCandidatePreviousRunning`, `RecNoCandidatePreviousNotRunning`, `RecClearNoChanges` |
-| `internal/app/recover.go:338-412` `recoverReplacementPrevious` (previous live check, `launchRuntime` at `:376`, verify at `:380`, `saveState` at `:397`, clear pending at `:409`) | `RecPreviousRunning`, `RecLaunchPrevious`, `RecVerifyPrevious`, `RecSavePrevious`, `RecClearRollback` |
-| `internal/state/state.go:77` `Save`, `:115` `SavePending`, `:133` `ClearPending`, `internal/state/files.go:242` `writeAtomic` | every `*Save*`, `*Persist*`, `*Clear*` action; atomic file replace is one model step |
-| `internal/mihomo/process.go:112` `Launch`, `:269` `Locate`, `:332` `Stop` | `StopPrevious`, `SwitchLaunchCandidate`, `RecLaunchPrevious`, `Accounted(p)` candidate-path lookup, `Crash` leaves live processes intact |
+| `internal/app/switch.go:33` `SwitchDetailed`, `internal/app/mutation.go:27` `prepareMutationTarget`, `internal/app/cleanup.go:206` `ensureCleanBaseline`, `internal/app/activation.go:243` `activate`, pending prepared/replacing | `SwitchStart`, `SwitchPrepare`, `SwitchSavePrepared`, `SwitchSaveReplacing` |
+| `internal/app/activation.go:336` `Process.Stop` previous | `StopPrevious` |
+| `internal/app/activation.go:366-382` pending launching and `Process.Launch` candidate | `SwitchSaveLaunching`, `SwitchLaunchCandidate` |
+| `internal/app/activation.go:401-455` pending activating/identity, verify, committing, committed record and clear pending | `SwitchSaveActivating`, `SwitchVerify`, `SwitchSaveCommitting`, `SwitchSaveCommitState`, `SwitchClearPending` |
+| `internal/app/activation.go:191-230` `cleanupFailedActivation` (stop candidate, clear pending, leave previous stopped, never relaunch) | `FailureCleanup` |
+| `internal/app/cleanup.go:87` `inspectOwnedProcesses` generation-path discovery, `internal/app/doctor.go:544` `doctorInterrupted` (read-only) | `Discoverable(p)` evidence and comment; no mutating action |
+| `internal/app/stop.go:32` `StopDetailed` clean-slate discovery, partial cleanup, evidence/instance clearing, DNS cleanup, pruning | `Stop`, `Discoverable(p)` |
+| `internal/state/state.go:77` `Save`, `:115` `SavePending`, `:133` `ClearPending`, `internal/state/files.go` `writeAtomic`/`ListGenerations` | every `*Save*`, `*Persist*`, `*Clear*` action; atomic file replace is one model step |
+| `internal/mihomo/process.go:112` `Launch`, `:269` `LocateAll`, `:400` `Stop`, `internal/platform/process_args_*.go` `ListCommandLines` | `SwitchLaunchCandidate`, `StopPrevious`, `Stop`, `Discoverable(p)` runtime-path lookup, `Crash` leaves live processes intact |
 
 Sync commit: `da4d994131f08ae57163242fdce97c0e1a58feb8`.
 
@@ -127,9 +97,11 @@ Before trusting this verification on another commit, run:
 
 ```sh
 git diff da4d994131f08ae57163242fdce97c0e1a58feb8..HEAD -- \
-  internal/app/activation.go internal/app/recover.go internal/app/mutation.go \
-  internal/app/switch.go internal/app/restart.go internal/app/start.go \
-  internal/app/stop.go internal/state/state.go internal/state/files.go \
+  internal/app/activation.go internal/app/cleanup.go internal/app/doctor.go \
+  internal/app/mutation.go internal/app/switch.go internal/app/restart.go \
+  internal/app/start.go internal/app/stop.go internal/app/status.go \
+  internal/state/state.go internal/state/files.go \
+  internal/platform/process_args_darwin.go internal/platform/process_args_linux.go \
   internal/mihomo/process.go
 ```
 
@@ -155,9 +127,9 @@ line.
 - `selection` mutant changes `SwitchSaveCommitting` to write the intended
   selection one step before the deployment commit; TLC catches
   `PendingSelectionSafe` at TLC exit 12.
-- `process` mutant removes the `rec.instance` save in `RecSavePrevious` so
-  recovery clears pending without recording the relaunched previous process;
-  TLC catches `ProcessAccounting` at TLC exit 12.
+- `process` mutant removes the candidate generation from `gens` in
+  `SwitchPrepare` so a launched candidate has no known generation runtime path;
+  TLC catches `ProcessDiscoverability` at TLC exit 12.
 
 If a mutant is reported `MISSED`, the model or invariant was weakened. If the
 pattern is not found, the model text changed and the mutant needs updating.
@@ -169,17 +141,19 @@ Bounds in `spec/selection.cfg` and `spec/process.cfg`: `MaxGen = 3`,
 providers named `work` and `travel`.
 
 Modelled: the all-success path of a running provider switch; crash at every
-action boundary including during recovery; one live process token per launch;
-`state.json` and `pending.json` writes/clears; recovery's committed check,
-candidate lookup by stored instance or `Locate(candidate runtime)`, previous
-recovery, relaunch and persist; stale saved instance; idempotent recovery with
-no pending work.
+action boundary; one live process token per launch; `state.json`, `gens` and
+`pending.json` writes/clears; generation runtime-path registration before
+launch; live failure cleanup that stops the candidate and leaves the previous
+deployment stopped without relaunch; read-only doctor evidence; stop cleanup
+removing every discoverable live process, clearing pending evidence and
+instance, and pruning generations to the committed deployment; stale pending
+evidence; idempotent stop with no discoverable live processes.
 
-Not modelled: DNS ownership and `dns.json`; `stop`; stopped switch; `start`;
-`restart`; `recoverRunningReplacement` on activation failure; verification,
-stop, launch, or inspection failures; port conflicts; generation directory
-allocation/pruning and file permissions; external process exit or PID reuse;
-concurrent commands (excluded by the OS lock); real controller/proxy health;
-automatic reconciliation at the start of a later mutation (the model calls
-`Recover` explicitly, which uses the same `recoverPending` path). A pass covers
-the bounded model only, not the whole system.
+Not modelled: DNS ownership and `dns.json`; stopped switch; `start`; `restart`;
+health/verification, stop, launch, or inspection failure branches beyond the
+single `FailureCleanup` action; ambiguous or foreign process identity (stop
+refuses to signal them, which the Go tests cover); privilege/TUN; port
+conflicts; generation directory allocation details and file permissions;
+external process exit or PID reuse; concurrent commands (excluded by the OS
+lock); real controller/proxy health; CLI output and status formatting. A pass
+covers the bounded model only, not the whole system.

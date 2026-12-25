@@ -32,12 +32,12 @@ flowchart TD
 | --- | --- |
 | `cmd/mio` | Construct adapters manually, install signal cancellation and translate the final result to an exit code. |
 | `internal/cli` | Cobra commands, flags, human output and JSON. Defer loading needed inputs until command execution so help, init and doctor work on a fresh machine. |
-| `internal/app` | One App with separate files for start, restart, stop, switch, status and recovery. Decide ordering, timeouts, rollback and selection. |
+| `internal/app` | One App with separate files for start, restart, stop, switch, status, doctor and interrupted-state cleanup. Decide ordering, timeouts, failure cleanup and selection. |
 | `internal/config` | Load settings and provider catalog, parse native YAML, assemble a runtime and derive endpoints. Keep loading separate from Build. |
 | `internal/overlay` | Parse paths, validate rules, apply immutable transformations and return a report. Independent of mihomo and I/O. |
 | `internal/subscription` | Read cache snapshots and coordinate isolated preparation through mihomo. Own no periodic updater. |
 | `internal/mihomo` | Binary validation, direct process control, controller requests and capability checks. Return observations and classified errors. |
-| `internal/health` | Bounded readiness and proxy checks with structured results. App decides whether to roll back. |
+| `internal/health` | Bounded readiness and proxy checks with structured results. App decides whether to commit. |
 | `internal/state` | Lock, journal, DNS record, generation storage and atomic file replacement. Use real temporary directories in tests. |
 | `internal/platform` | OS-specific process identity, privilege and DNS primitives. Build scoped sudo elevation, child discovery, signaling and TUN interface checks here; separate Darwin and Linux implementations by Go filename suffix. |
 
@@ -160,11 +160,10 @@ func (a *App) Start(ctx context.Context, opts StartOptions) error
 func (a *App) Restart(ctx context.Context, opts StartOptions) error
 func (a *App) Switch(ctx context.Context, name string) error
 func (a *App) Stop(ctx context.Context) error
-func (a *App) Recover(ctx context.Context) error
 func (a *App) Status(ctx context.Context) (Status, error)
 ```
 
-Share private preparation, activation and recovery functions. Each public
+Share private preparation, activation and failure-cleanup functions. Each public
 mutation takes the lock once. Calling public Stop and Start inside Switch
 would lock twice and stop the last working process too early. See the
 [lifecycle contract](lifecycle.md) for the exact order.
@@ -173,8 +172,8 @@ would lock twice and stop the last working process too early. See the
 
 Wrap operation context with `fmt.Errorf` and `%w`. Use `errors.Is` for
 categories that change behavior such as missing provider, stopped process,
-busy lock and unhealthy deployment. Preserve the original and recovery errors
-on double failure. Redact sensitive arguments before wrapping them. A health
+busy lock and unhealthy deployment. Preserve the original and cleanup errors
+when cleanup itself fails. Redact sensitive arguments before wrapping them. A health
 report can contain failed checks even when the inspection itself succeeded.
 
 Pass contexts through downloads coordinated with mihomo, probes and waits.
